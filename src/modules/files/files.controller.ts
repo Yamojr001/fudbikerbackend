@@ -10,6 +10,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { Public } from '../../common/decorators/public.decorator';
 import { FileStorageService } from './file-storage.service';
@@ -28,6 +29,7 @@ type AllowedFolder = 'student-id' | 'biker-nin' | 'biker-papers' | 'biker-cleara
 export class FilesController {
   constructor(private readonly fileStorage: FileStorageService) {}
 
+  @Throttle({ default: { limit: 15, ttl: 60_000 } })
   @Post('upload')
   @UseInterceptors(
     FileInterceptor('file', {
@@ -65,6 +67,9 @@ export class FilesController {
     );
 
     res.setHeader('Content-Type', mimeType);
+    res.setHeader('Content-Disposition', 'inline');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     res.setHeader('Cache-Control', 'private, max-age=60');
     res.send(buffer);
   }

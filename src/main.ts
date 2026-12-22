@@ -3,13 +3,21 @@ import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { assertProductionSecrets } from './common/config/security-config.util';
 
 async function bootstrap() {
   // rawBody: true ensures Paystack webhook HMAC verification inspects the exact raw bytes
   const app = await NestFactory.create(AppModule, { rawBody: true });
   const config = app.get(ConfigService);
 
-  app.use(helmet());
+  assertProductionSecrets(config);
+
+  app.use(
+    helmet({
+      // Allows Admin Web Console to display expiring HMAC-signed KYC images across origins
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
 
   const corsOrigins = (config.get<string>('CORS_ORIGINS') ?? 'http://localhost:3000')
     .split(',')
@@ -18,6 +26,8 @@ async function bootstrap() {
 
   app.enableCors({
     origin: corsOrigins,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'x-paystack-signature'],
     credentials: true,
   });
 
@@ -31,6 +41,7 @@ async function bootstrap() {
   );
 
   app.setGlobalPrefix('api/v1');
+  app.enableShutdownHooks();
 
   const port = Number(config.get<string>('PORT') ?? 4000);
   await app.listen(port);

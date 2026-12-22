@@ -74,6 +74,7 @@ export class TripsController {
   }
 
   @Roles(UserRole.BIKER)
+  @Throttle({ default: { limit: 6, ttl: 60_000 } })
   @Post(':tripId/verify-pin')
   @HttpCode(HttpStatus.OK)
   verifyPin(
