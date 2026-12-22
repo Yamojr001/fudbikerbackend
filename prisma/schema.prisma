@@ -1,0 +1,29 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider          = "mysql"
+  url               = env("DATABASE_URL")
+  shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
+}
+
+/// Append-only security & operations audit trail.
+/// Database role `fud_app` is restricted to SELECT + INSERT only,
+/// reinforced by BEFORE UPDATE / BEFORE DELETE triggers.
+model AuditLog {
+  id           BigInt   @id @default(autoincrement())
+  actorUserId  String?  @map("actor_user_id") @db.VarChar(64)
+  action       String   @db.VarChar(80)
+  tripId       String?  @map("trip_id") @db.VarChar(64)
+  incidentId   String?  @map("incident_id") @db.VarChar(64)
+  targetUserId String?  @map("target_user_id") @db.VarChar(64)
+  reason       String?  @db.VarChar(500)
+  ipAddress    String?  @map("ip_address") @db.VarChar(64)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt], map: "idx_audit_logs_created_at")
+  @@index([tripId], map: "idx_audit_logs_trip_id")
+  @@index([incidentId], map: "idx_audit_logs_incident_id")
+  @@map("audit_logs")
+}
