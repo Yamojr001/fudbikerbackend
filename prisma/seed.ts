@@ -1,4 +1,10 @@
-import { CampusPlaceCategory, PrismaClient, UserRole, UserStatus } from '@prisma/client';
+import {
+  CampusPlaceCategory,
+  LedgerAccountType,
+  PrismaClient,
+  UserRole,
+  UserStatus,
+} from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -232,8 +238,30 @@ async function main() {
     }
   }
 
+  const systemAccounts: Array<{ code: string; type: LedgerAccountType }> = [
+    { code: 'SYSTEM:APP_FEE_POOL', type: LedgerAccountType.APP_FEE_POOL },
+    { code: 'SYSTEM:SCHOOL_SHARE', type: LedgerAccountType.SCHOOL_SHARE },
+    { code: 'SYSTEM:SECURITY_SHARE', type: LedgerAccountType.SECURITY_SHARE },
+    { code: 'SYSTEM:MAINTENANCE_SHARE', type: LedgerAccountType.MAINTENANCE_SHARE },
+    { code: 'SYSTEM:PROVIDER_SHARE', type: LedgerAccountType.PROVIDER_SHARE },
+    { code: 'SYSTEM:PAYSTACK_CLEARING', type: LedgerAccountType.PAYSTACK_CLEARING },
+  ];
+
+  for (const acc of systemAccounts) {
+    await prisma.ledgerAccount.upsert({
+      where: { code: acc.code },
+      update: {},
+      create: {
+        code: acc.code,
+        type: acc.type,
+        ownerUserId: null,
+        cachedBalanceKobo: BigInt(0),
+      },
+    });
+  }
+
   console.log(
-    `Seeded ${ZONES.length} FUD campus zones/places, ${FARE_PAIRS.length * 2} directed zone fares, and 2 admin users.`,
+    `Seeded ${ZONES.length} FUD campus zones/places, ${FARE_PAIRS.length * 2} directed zone fares, 2 admin users, and ${systemAccounts.length} system ledger accounts.`,
   );
 }
 

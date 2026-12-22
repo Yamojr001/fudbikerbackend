@@ -50,6 +50,35 @@ enum CampusPlaceCategory {
   OTHER
 }
 
+enum LedgerAccountType {
+  STUDENT_WALLET
+  BIKER_WALLET
+  APP_FEE_POOL
+  SCHOOL_SHARE
+  SECURITY_SHARE
+  MAINTENANCE_SHARE
+  PROVIDER_SHARE
+  PAYSTACK_CLEARING
+}
+
+enum JournalType {
+  WALLET_TOPUP
+  WALLET_TRIP
+  CASH_TRIP_FEE
+  DAILY_SETTLEMENT
+  ADJUSTMENT
+}
+
+enum PaymentProvider {
+  PAYSTACK
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+}
+
 model User {
   id           String     @id @default(cuid()) @db.VarChar(64)
   email        String     @unique @db.VarChar(191)
@@ -66,6 +95,8 @@ model User {
   bikerProfile    BikerProfile?
   refreshTokens   RefreshToken[]
   trustedContacts TrustedContact[]
+  ledgerAccounts  LedgerAccount[]
+  payments        Payment[]
 
   @@index([role, status], map: "idx_users_role_status")
   @@map("users")
@@ -236,4 +267,98 @@ model AuditLog {
   @@index([tripId], map: "idx_audit_logs_trip_id")
   @@index([incidentId], map: "idx_audit_logs_incident_id")
   @@map("audit_logs")
+}
+
+model LedgerAccount {
+  id                String            @id @default(cuid()) @db.VarChar(64)
+  code              String            @unique @db.VarChar(96)
+  ownerUserId       String?           @map("owner_user_id") @db.VarChar(64)
+  type              LedgerAccountType
+  cachedBalanceKobo BigInt            @default(0) @map("cached_balance_kobo") @db.BigInt
+  createdAt         DateTime          @default(now()) @map("created_at")
+  updatedAt         DateTime          @updatedAt @map("updated_at")
+
+  ownerUser User?         @relation(fields: [ownerUserId], references: [id], onDelete: Restrict)
+  entries   LedgerEntry[]
+
+  @@unique([ownerUserId, type], map: "uq_ledger_accounts_owner_type")
+  @@index([type], map: "idx_ledger_accounts_type")
+  @@map("ledger_accounts")
+}
+
+model LedgerJournal {
+  id           String      @id @default(cuid()) @db.VarChar(64)
+  reference    String      @unique @db.VarChar(128)
+  journalType  JournalType @map("journal_type")
+  tripId       String?     @map("trip_id") @db.VarChar(64)
+  description  String?     @db.VarChar(255)
+  metadataJson Json?       @map("metadata_json")
+  createdAt    DateTime    @default(now()) @map("created_at")
+
+  entries LedgerEntry[]
+
+  @@index([journalType, createdAt], map: "idx_ledger_journals_type_created")
+  @@index([tripId], map: "idx_ledger_journals_trip_id")
+  @@map("ledger_journals")
+}
+
+model LedgerEntry {
+  id         BigInt   @id @default(autoincrement())
+  journalId  String   @map("journal_id") @db.VarChar(64)
+  accountId  String   @map("account_id") @db.VarChar(64)
+  debitKobo  BigInt   @default(0) @map("debit_kobo") @db.BigInt
+  creditKobo BigInt   @default(0) @map("credit_kobo") @db.BigInt
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  journal LedgerJournal @relation(fields: [journalId], references: [id], onDelete: Restrict)
+  account LedgerAccount @relation(fields: [accountId], references: [id], onDelete: Restrict)
+
+  @@index([accountId, createdAt], map: "idx_ledger_entries_account_created")
+  @@index([journalId], map: "idx_ledger_entries_journal_id")
+  @@map("ledger_entries")
+}
+
+model Payment {
+  id           String          @id @default(cuid()) @db.VarChar(64)
+  userId       String          @map("user_id") @db.VarChar(64)
+  reference    String          @unique @db.VarChar(128)
+  provider     PaymentProvider @default(PAYSTACK)
+  amountKobo   BigInt          @map("amount_kobo") @db.BigInt
+  status       PaymentStatus   @default(PENDING)
+  rawEventHash String?         @map("raw_event_hash") @db.VarChar(128)
+  processedAt  DateTime?       @map("processed_at")
+  createdAt    DateTime        @default(now()) @map("created_at")
+  updatedAt    DateTime        @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, createdAt], map: "idx_payments_user_created")
+  @@map("payments")
+}
+
+model SettlementBatch {
+  id                  String   @id @default(cuid()) @db.VarChar(64)
+  journalId           String   @unique @map("journal_id") @db.VarChar(64)
+  settlementDate      DateTime @map("settlement_date")
+  totalPoolKobo       BigInt   @map("total_pool_kobo") @db.BigInt
+  schoolShareKobo     BigInt   @map("school_share_kobo") @db.BigInt
+  securityShareKobo   BigInt   @map("security_share_kobo") @db.BigInt
+  maintenanceShareKobo BigInt  @map("maintenance_share_kobo") @db.BigInt
+  providerShareKobo   BigInt   @map("provider_share_kobo") @db.BigInt
+  remainderKobo       BigInt   @default(0) @map("remainder_kobo") @db.BigInt
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  @@index([settlementDate], map: "idx_settlement_batches_date")
+  @@map("settlement_batches")
+}
+
+model ReconciliationRun {
+  id                String   @id @default(cuid()) @db.VarChar(64)
+  accountsChecked   Int      @map("accounts_checked")
+  mismatchesFound   Int      @map("mismatches_found")
+  detailsJson       Json?    @map("details_json")
+  ranAt             DateTime @default(now()) @map("ran_at")
+
+  @@index([ranAt], map: "idx_reconciliation_runs_ran_at")
+  @@map("reconciliation_runs")
 }

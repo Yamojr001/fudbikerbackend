@@ -9,6 +9,8 @@ import { AuditLogModule } from './common/services/audit-log.service';
 import { HealthController } from './health/health.controller';
 import { AuthModule } from './modules/auth/auth.module';
 import { FilesModule } from './modules/files/files.module';
+import { LedgerModule } from './modules/ledger/ledger.module';
+import { PaymentsModule } from './modules/payments/payments.module';
 import { PlacesModule } from './modules/places/places.module';
 import { VerificationModule } from './modules/verification/verification.module';
 import { PrismaModule } from './prisma/prisma.module';
@@ -30,6 +32,8 @@ import { PrismaModule } from './prisma/prisma.module';
     PrismaModule,
     AuditLogModule,
     FilesModule,
+    LedgerModule,
+    PaymentsModule,
     AuthModule,
     VerificationModule,
     PlacesModule,
