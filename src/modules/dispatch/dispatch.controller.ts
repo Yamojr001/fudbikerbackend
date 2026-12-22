@@ -61,8 +61,8 @@ export class DispatchController {
   @Public()
   @Get('campus/nearby-bikes')
   getNearbyBikes(@Query('lat') lat?: string, @Query('lng') lng?: string) {
-    const parsedLat = lat ? Number(lat) : 11.7104;
-    const parsedLng = lng ? Number(lng) : 9.3826;
+    const parsedLat = lat ? Number(lat) : 11.707;
+    const parsedLng = lng ? Number(lng) : 9.367;
     return this.motionTelemetry.getNearbyAnonymizedBikes(parsedLat, parsedLng);
   }
 

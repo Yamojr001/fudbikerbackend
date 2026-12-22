@@ -177,12 +177,25 @@ export class AuthService {
 
     this.assertUserAllowed(existing.user);
 
-    await this.prisma.refreshToken.update({
-      where: { id: existing.id },
+    // Atomic conditional rotation prevents concurrent refresh races from double-issuing tokens
+    const revoked = await this.prisma.refreshToken.updateMany({
+      where: { id: existing.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
 
-    return this.issueSessionTokens(existing.user, dto.deviceId ?? existing.deviceId ?? undefined, existing.familyId);
+    if (revoked.count === 0) {
+      await this.prisma.refreshToken.updateMany({
+        where: { familyId: existing.familyId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new UnauthorizedException('Refresh token reuse detected. Please sign in again.');
+    }
+
+    return this.issueSessionTokens(
+      existing.user,
+      dto.deviceId ?? existing.deviceId ?? undefined,
+      existing.familyId,
+    );
   }
 
   async logout(dto: LogoutDto): Promise<{ success: true }> {

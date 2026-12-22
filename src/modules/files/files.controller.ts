@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
   Param,
   Post,
@@ -11,7 +12,12 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
+import { UserRole } from '@prisma/client';
 import { Response } from 'express';
+import {
+  AuthenticatedUser,
+  CurrentUser,
+} from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { FileStorageService } from './file-storage.service';
 
@@ -37,6 +43,7 @@ export class FilesController {
     }),
   )
   async uploadVerificationImage(
+    @CurrentUser() user: AuthenticatedUser,
     @UploadedFile() file: Express.Multer.File | undefined,
     @Query('folder') folderQuery?: string,
   ) {
@@ -46,6 +53,19 @@ export class FilesController {
     const folder = (folderQuery ?? 'student-id') as AllowedFolder;
     if (!ALLOWED_FOLDERS.has(folder)) {
       throw new BadRequestException('Unsupported upload folder');
+    }
+
+    const isStaff = user.role === UserRole.SUPER_ADMIN || user.role === UserRole.SECURITY;
+    if (!isStaff) {
+      if (folder === 'student-id' && user.role !== UserRole.STUDENT) {
+        throw new ForbiddenException('Only students can upload student ID documents');
+      }
+      if (
+        (folder === 'biker-nin' || folder === 'biker-papers' || folder === 'biker-clearance') &&
+        user.role !== UserRole.BIKER
+      ) {
+        throw new ForbiddenException('Only bikers can upload biker verification documents');
+      }
     }
 
     return this.fileStorage.saveVerificationImage(file.buffer, folder);

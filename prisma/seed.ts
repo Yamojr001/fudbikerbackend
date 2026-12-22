@@ -12,8 +12,8 @@ const ZONES = [
   {
     code: 'GATE_3',
     name: 'Gate 3',
-    centerLat: '11.7072000',
-    centerLng: '9.3798000',
+    centerLat: '11.7042000',
+    centerLng: '9.3646000',
     radiusMeters: 160,
     place: {
       name: 'Gate 3',
@@ -25,8 +25,8 @@ const ZONES = [
   {
     code: 'COMPUTING',
     name: 'Faculty of Computing',
-    centerLat: '11.7104000',
-    centerLng: '9.3826000',
+    centerLat: '11.7070000',
+    centerLng: '9.3670000',
     radiusMeters: 180,
     place: {
       name: 'Faculty of Computing',
@@ -38,8 +38,8 @@ const ZONES = [
   {
     code: 'MAIN_LIBRARY',
     name: 'Main Library',
-    centerLat: '11.7116000',
-    centerLng: '9.3812000',
+    centerLat: '11.7082000',
+    centerLng: '9.3658000',
     radiusMeters: 150,
     place: {
       name: 'Main Library',
@@ -51,8 +51,8 @@ const ZONES = [
   {
     code: 'EDUCATION',
     name: 'Faculty of Education',
-    centerLat: '11.7131000',
-    centerLng: '9.3852000',
+    centerLat: '11.7096000',
+    centerLng: '9.3694000',
     radiusMeters: 200,
     place: {
       name: 'Faculty of Education',
@@ -64,8 +64,8 @@ const ZONES = [
   {
     code: 'AGRICULTURE',
     name: 'Faculty of Agriculture',
-    centerLat: '11.7162000',
-    centerLng: '9.3886000',
+    centerLat: '11.7124000',
+    centerLng: '9.3728000',
     radiusMeters: 240,
     place: {
       name: 'Faculty of Agriculture',
@@ -77,8 +77,8 @@ const ZONES = [
   {
     code: 'BASIC_MED',
     name: 'Basic Medical Sciences',
-    centerLat: '11.7145000',
-    centerLng: '9.3829000',
+    centerLat: '11.7109000',
+    centerLng: '9.3673000',
     radiusMeters: 200,
     place: {
       name: 'Faculty of Basic Medical Sciences',
@@ -90,8 +90,8 @@ const ZONES = [
   {
     code: 'VAC_SITE',
     name: 'VAC Site',
-    centerLat: '11.7089000',
-    centerLng: '9.3849000',
+    centerLat: '11.7056000',
+    centerLng: '9.3692000',
     radiusMeters: 180,
     place: {
       name: 'VAC Site',

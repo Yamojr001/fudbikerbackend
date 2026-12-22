@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  OnModuleDestroy,
 } from '@nestjs/common';
 import {
   PaymentMethod,
@@ -35,9 +36,14 @@ const ACTIVE_TRIP_STATUSES: TripStatus[] = [
   TripStatus.IN_PROGRESS,
 ];
 
+const OFFER_CASCADE_MS = 15_000;
+const MATCHING_TIMEOUT_MS = 180_000;
+
 @Injectable()
-export class TripsService {
+export class TripsService implements OnModuleDestroy {
   private readonly declinedBikersByTrip = new Map<string, Set<string>>();
+  private readonly offerCascadeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly matchingTimeoutTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -46,6 +52,13 @@ export class TripsService {
     private readonly dispatchStore: DispatchStoreService,
     private readonly dispatchGateway: DispatchGateway,
   ) {}
+
+  onModuleDestroy(): void {
+    for (const timer of this.offerCascadeTimers.values()) clearTimeout(timer);
+    for (const timer of this.matchingTimeoutTimers.values()) clearTimeout(timer);
+    this.offerCascadeTimers.clear();
+    this.matchingTimeoutTimers.clear();
+  }
 
   async createTrip(student: AuthenticatedUser, dto: CreateTripDto) {
     if (student.role !== UserRole.STUDENT) {
@@ -141,11 +154,15 @@ export class TripsService {
       },
     });
 
-    const offeredBikersCount = this.dispatchOfferToNearestBikers(trip);
+    const offeredBikerIds = this.dispatchOfferToNearestBikers(trip);
+    this.scheduleMatchingTimeout(trip.id);
+    if (offeredBikerIds.length > 0) {
+      this.scheduleOfferCascade(trip.id, offeredBikerIds);
+    }
 
     return {
       ...this.serializeTripForRole(trip, UserRole.STUDENT),
-      offeredBikersCount,
+      offeredBikersCount: offeredBikerIds.length,
     };
   }
 
@@ -286,6 +303,7 @@ export class TripsService {
     }
 
     this.dispatchStore.setBikerActiveTrip(biker.id, tripId);
+    this.clearTripDispatchTimers(tripId);
     this.declinedBikersByTrip.delete(tripId);
 
     const trip = await this.prisma.trip.findUniqueOrThrow({ where: { id: tripId } });
@@ -316,8 +334,11 @@ export class TripsService {
     declined.add(biker.id);
     this.declinedBikersByTrip.set(tripId, declined);
 
-    const reassignedCount = this.dispatchOfferToNearestBikers(trip, declined);
-    return { declined: true, reassignedCount };
+    const reassignedIds = this.dispatchOfferToNearestBikers(trip, declined);
+    if (reassignedIds.length > 0) {
+      this.scheduleOfferCascade(trip.id, reassignedIds);
+    }
+    return { declined: true, reassignedCount: reassignedIds.length };
   }
 
   async markArrived(biker: AuthenticatedUser, tripId: string) {
@@ -473,6 +494,7 @@ export class TripsService {
       tripId: updated.id,
       reason: updated.cancelReason,
     });
+    this.clearTripDispatchTimers(trip.id);
     this.declinedBikersByTrip.delete(trip.id);
 
     return this.serializeTripForRole(updated, user.role);
@@ -585,7 +607,95 @@ export class TripsService {
     };
   }
 
-  private dispatchOfferToNearestBikers(trip: Trip, exclude?: Set<string>): number {
+  private clearTripDispatchTimers(tripId: string): void {
+    const cascade = this.offerCascadeTimers.get(tripId);
+    if (cascade) {
+      clearTimeout(cascade);
+      this.offerCascadeTimers.delete(tripId);
+    }
+    const timeout = this.matchingTimeoutTimers.get(tripId);
+    if (timeout) {
+      clearTimeout(timeout);
+      this.matchingTimeoutTimers.delete(tripId);
+    }
+  }
+
+  private scheduleOfferCascade(tripId: string, offeredBikerIds: string[]): void {
+    const existing = this.offerCascadeTimers.get(tripId);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.offerCascadeTimers.delete(tripId);
+      void this.cascadeUnansweredOffer(tripId, offeredBikerIds);
+    }, OFFER_CASCADE_MS);
+    timer.unref?.();
+    this.offerCascadeTimers.set(tripId, timer);
+  }
+
+  private async cascadeUnansweredOffer(tripId: string, previousBikerIds: string[]): Promise<void> {
+    try {
+      const trip = await this.prisma.trip.findUnique({ where: { id: tripId } });
+      if (!trip || trip.status !== TripStatus.MATCHING || trip.bikerId) {
+        this.clearTripDispatchTimers(tripId);
+        return;
+      }
+
+      const declined = this.declinedBikersByTrip.get(tripId) ?? new Set<string>();
+      for (const id of previousBikerIds) declined.add(id);
+      this.declinedBikersByTrip.set(tripId, declined);
+
+      const nextBikerIds = this.dispatchOfferToNearestBikers(trip, declined);
+      if (nextBikerIds.length > 0) {
+        this.scheduleOfferCascade(tripId, nextBikerIds);
+      }
+    } catch {
+      // Ignore transient timer failure during shutdown
+    }
+  }
+
+  private scheduleMatchingTimeout(tripId: string): void {
+    const existing = this.matchingTimeoutTimers.get(tripId);
+    if (existing) clearTimeout(existing);
+
+    const timer = setTimeout(() => {
+      this.matchingTimeoutTimers.delete(tripId);
+      void this.expireUnmatchedTrip(tripId);
+    }, MATCHING_TIMEOUT_MS);
+    timer.unref?.();
+    this.matchingTimeoutTimers.set(tripId, timer);
+  }
+
+  private async expireUnmatchedTrip(tripId: string): Promise<void> {
+    try {
+      const expired = await this.prisma.trip.updateMany({
+        where: { id: tripId, status: TripStatus.MATCHING, bikerId: null },
+        data: {
+          status: TripStatus.CANCELLED,
+          cancelledAt: new Date(),
+          cancelReason: 'No verified campus biker accepted within 3 minutes',
+        },
+      });
+      this.clearTripDispatchTimers(tripId);
+      this.declinedBikersByTrip.delete(tripId);
+
+      if (expired.count > 0) {
+        const trip = await this.prisma.trip.findUnique({
+          where: { id: tripId },
+          select: { studentId: true, cancelReason: true },
+        });
+        if (trip) {
+          this.dispatchGateway.emitToUser(trip.studentId, 'trip:no_bikers_available', {
+            tripId,
+            reason: trip.cancelReason,
+          });
+        }
+      }
+    } catch {
+      // Ignore transient timer failure during shutdown
+    }
+  }
+
+  private dispatchOfferToNearestBikers(trip: Trip, exclude?: Set<string>): string[] {
     const candidates = this.dispatchStore.findNearestAvailableBikers(
       Number(trip.pickupLat),
       Number(trip.pickupLng),
@@ -619,7 +729,7 @@ export class TripsService {
       });
     }
 
-    return candidates.length;
+    return candidates.map((c) => c.bikerId);
   }
 
   private serializeTripForRole(trip: Trip, role: UserRole) {

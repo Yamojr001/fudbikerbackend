@@ -44,7 +44,7 @@ describe('Phase 1 Live API & XAMPP MySQL (e2e)', () => {
 
   it('GET /api/v1/campus/places/nearest snaps GPS coordinates and quotes biker-charged fixed fare', async () => {
     const nearestRes = await request(app.getHttpServer())
-      .get('/api/v1/campus/places/nearest?lat=11.71042&lng=9.38259')
+      .get('/api/v1/campus/places/nearest?lat=11.70702&lng=9.36701')
       .expect(200);
 
     expect(nearestRes.body.place.name).toBe('Faculty of Computing');

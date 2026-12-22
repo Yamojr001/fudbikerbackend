@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -11,7 +11,7 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { UserRole, UserStatus } from '@prisma/client';
-import { Server, Socket } from 'socket.io';
+import { Namespace, Socket } from 'socket.io';
 import { AccessTokenPayload } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DispatchStoreService } from './dispatch-store.service';
@@ -24,15 +24,33 @@ interface SocketUserData {
   email: string;
 }
 
+const MIN_LOCATION_SOCKET_INTERVAL_MS = 1500;
+
+function isAllowedSocketOrigin(origin: string | undefined): boolean {
+  // Native Flutter/mobile clients do not send a browser Origin header
+  if (!origin) return true;
+  const allowed = (process.env.CORS_ORIGINS ?? 'http://localhost:3000')
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+  return allowed.includes(origin);
+}
+
 @WebSocketGateway({
   namespace: '/realtime',
-  cors: { origin: true, credentials: true },
+  cors: {
+    origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
+      callback(null, isAllowedSocketOrigin(origin));
+    },
+    credentials: true,
+  },
 })
 export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
-  server!: Server;
+  server!: Namespace;
 
   private readonly logger = new Logger(DispatchGateway.name);
+  private readonly lastLocationAtBySocket = new Map<string, number>();
 
   constructor(
     private readonly jwtService: JwtService,
@@ -79,12 +97,20 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
   }
 
   handleDisconnect(client: Socket): void {
+    this.lastLocationAtBySocket.delete(client.id);
     const user = client.data.user as SocketUserData | undefined;
     if (user) {
       this.dispatchStore.unregisterSocket(user.id, client.id);
     }
   }
 
+  @UsePipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+    }),
+  )
   @SubscribeMessage('location:update')
   async handleLocationUpdate(
     @ConnectedSocket() client: Socket,
@@ -92,6 +118,14 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
   ) {
     const user = client.data.user as SocketUserData | undefined;
     if (!user) return { ok: false };
+
+    // Per-socket flood guard: max 1 realtime location write every 1.5 seconds
+    const now = Date.now();
+    const lastAt = this.lastLocationAtBySocket.get(client.id) ?? 0;
+    if (now - lastAt < MIN_LOCATION_SOCKET_INTERVAL_MS) {
+      return { ok: true, throttled: true };
+    }
+    this.lastLocationAtBySocket.set(client.id, now);
 
     // Re-check status on location stream in case suspended mid-connection
     const dbUser = await this.prisma.user.findUnique({
@@ -135,12 +169,18 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
   forceDisconnectUser(userId: string, reason: string): void {
     this.dispatchStore.setBikerOffline(userId);
     this.emitToUser(userId, 'account:suspended', { reason });
+
+    // Disconnect every active socket in the /realtime namespace for this user
+    this.server?.in(`user:${userId}`).disconnectSockets(true);
+
     const socketIds = this.dispatchStore.getSocketIds(userId);
+    const socketsMap = this.server?.sockets;
     for (const socketId of socketIds) {
-      const socket = this.server?.sockets?.sockets?.get(socketId);
+      const socket = socketsMap instanceof Map ? socketsMap.get(socketId) : undefined;
       if (socket) {
         socket.disconnect(true);
       }
+      this.lastLocationAtBySocket.delete(socketId);
       this.dispatchStore.unregisterSocket(userId, socketId);
     }
     this.logger.warn(`Force-disconnected suspended user ${userId}: ${reason}`);

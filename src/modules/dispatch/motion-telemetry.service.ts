@@ -120,11 +120,12 @@ export class MotionTelemetryService {
     const previous = await this.prisma.motionTelemetryLog.findFirst({
       where: { userId: user.id },
       orderBy: { recordedAt: 'desc' },
-      select: { lat: true, lng: true },
+      select: { lat: true, lng: true, recordedAt: true },
     });
 
     let prevLat = previous ? Number(previous.lat) : null;
     let prevLng = previous ? Number(previous.lng) : null;
+    let prevRecordedMs = previous ? previous.recordedAt.getTime() : null;
     let totalDistanceDeltaMeters = 0;
 
     // Resolve active trip if biker/student did not explicitly attach tripId
@@ -169,11 +170,40 @@ export class MotionTelemetryService {
       }
     }
 
-    const rowsToCreate = ordered.map((sample) => {
+    const rowsToCreate: Array<{
+      userId: string;
+      tripId: string | null;
+      role: UserRole;
+      lat: string;
+      lng: string;
+      accuracyMeters: string;
+      speedMps: string;
+      headingDeg: string;
+      altitudeMeters: string | null;
+      distanceDeltaMeters: string;
+      motionState: MotionState;
+      batteryPct: number | null;
+      source: TelemetrySource;
+      recordedAt: Date;
+    }> = [];
+
+    for (const sample of ordered) {
+      const sampleDate = sample.recordedAt ? new Date(sample.recordedAt) : new Date();
+      const sampleMs = sampleDate.getTime();
       const delta =
         prevLat !== null && prevLng !== null
           ? haversineDistanceMeters(prevLat, prevLng, sample.lat, sample.lng)
           : 0;
+
+      // Deduplicate identical Socket.IO + REST catch-up samples (same timestamp within 1s and < 1m)
+      if (
+        prevRecordedMs !== null &&
+        Math.abs(sampleMs - prevRecordedMs) <= 1000 &&
+        delta < 1.0
+      ) {
+        continue;
+      }
+
       const clampedDelta = Math.min(delta, 99_999);
       totalDistanceDeltaMeters += clampedDelta;
 
@@ -184,8 +214,9 @@ export class MotionTelemetryService {
 
       prevLat = sample.lat;
       prevLng = sample.lng;
+      prevRecordedMs = sampleMs;
 
-      return {
+      rowsToCreate.push({
         userId: user.id,
         tripId: sample.tripId ?? fallbackTripId,
         role: user.role,
@@ -199,13 +230,23 @@ export class MotionTelemetryService {
         motionState,
         batteryPct: sample.batteryPct ?? null,
         source: sample.source ?? TelemetrySource.GPS,
-        recordedAt: sample.recordedAt ? new Date(sample.recordedAt) : new Date(),
+        recordedAt: sampleDate,
+      });
+    }
+
+    const latest = ordered[ordered.length - 1];
+    if (rowsToCreate.length === 0) {
+      return {
+        recordedCount: 0,
+        totalDistanceDeltaMeters: 0,
+        latestLat: latest.lat,
+        latestLng: latest.lng,
+        latestMotionState: latest.motionState ?? MotionState.STATIONARY,
       };
-    });
+    }
 
     await this.prisma.motionTelemetryLog.createMany({ data: rowsToCreate });
 
-    const latest = ordered[ordered.length - 1];
     const latestRow = rowsToCreate[rowsToCreate.length - 1];
 
     // Update live biker map position only when reading has acceptable campus precision (<= 50m)
@@ -231,9 +272,9 @@ export class MotionTelemetryService {
           ? activeTripMeta.dropoffLng
           : activeTripMeta.pickupLng;
       const remainingMeters = haversineDistanceMeters(latest.lat, latest.lng, targetLat, targetLng);
-      // Campus motorcycle average speed ~6.5 m/s (~23 km/h)
+      // Campus motorcycle average speed ~6.5 m/s with 1.3x campus road-circuity factor
       const effectiveSpeed = Math.max(latest.speedMps ?? 0, 5.5);
-      const etaMinutes = Math.max(1, Math.ceil(remainingMeters / effectiveSpeed / 60));
+      const etaMinutes = Math.max(1, Math.ceil((remainingMeters * 1.3) / effectiveSpeed / 60));
 
       activeTripBroadcast = {
         tripId: activeTripMeta.id,

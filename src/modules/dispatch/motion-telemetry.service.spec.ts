@@ -105,4 +105,30 @@ describe('MotionTelemetryService', () => {
     expect(res.totalDistanceDeltaMeters).toBeLessThan(118);
     expect(prisma.motionTelemetryLog.createMany).toHaveBeenCalledTimes(1);
   });
+
+  it('deduplicates identical Socket.IO and REST catch-up samples within 1s and < 1m', async () => {
+    prisma.motionTelemetryLog.findFirst.mockResolvedValueOnce({
+      lat: '11.7070000',
+      lng: '9.3670000',
+      recordedAt: new Date('2026-12-22T05:00:00.000Z'),
+    });
+
+    const res = await service.recordSamples(
+      { id: 'b_1', role: UserRole.BIKER },
+      [
+        {
+          lat: 11.707,
+          lng: 9.367,
+          accuracyMeters: 5.0,
+          speedMps: 4.5,
+          headingDeg: 90,
+          recordedAt: '2026-12-22T05:00:00.400Z',
+        },
+      ],
+    );
+
+    expect(res.recordedCount).toBe(0);
+    expect(res.totalDistanceDeltaMeters).toBe(0);
+    expect(prisma.motionTelemetryLog.createMany).not.toHaveBeenCalled();
+  });
 });

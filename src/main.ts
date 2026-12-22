@@ -12,6 +12,15 @@ async function bootstrap() {
 
   assertProductionSecrets(config);
 
+  // Resolve real client IPs behind Nginx/Caddy/Cloudflare for per-IP throttling and audit_logs
+  const trustProxyHops = Number(config.get<string>('TRUST_PROXY_HOPS') ?? 1);
+  if (trustProxyHops > 0) {
+    const httpInstance = app.getHttpAdapter().getInstance() as {
+      set?: (setting: string, val: unknown) => void;
+    };
+    httpInstance.set?.('trust proxy', trustProxyHops);
+  }
+
   app.use(
     helmet({
       // Allows Admin Web Console to display expiring HMAC-signed KYC images across origins
