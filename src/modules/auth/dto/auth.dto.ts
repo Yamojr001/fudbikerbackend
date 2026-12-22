@@ -1,0 +1,76 @@
+import {
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  Length,
+  Matches,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+export type SelfSignupRole = 'STUDENT' | 'BIKER';
+
+export class RequestEmailOtpDto {
+  @IsEmail()
+  @MaxLength(191)
+  email: string;
+
+  @IsString()
+  @MinLength(4)
+  @MaxLength(128)
+  deviceId: string;
+}
+
+export class VerifyEmailOtpDto {
+  @IsEmail()
+  @MaxLength(191)
+  email: string;
+
+  @IsString()
+  @Length(6, 6)
+  @Matches(/^\d{6}$/, { message: 'OTP code must be a 6-digit number' })
+  code: string;
+
+  @IsString()
+  @MinLength(4)
+  @MaxLength(128)
+  deviceId: string;
+
+  @IsOptional()
+  @IsIn(['STUDENT', 'BIKER'])
+  intendedRole?: SelfSignupRole;
+}
+
+export class GoogleAuthDto {
+  @IsString()
+  @MinLength(20)
+  idToken: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(4)
+  @MaxLength(128)
+  deviceId?: string;
+
+  @IsOptional()
+  @IsIn(['STUDENT', 'BIKER'])
+  intendedRole?: SelfSignupRole;
+}
+
+export class RefreshTokenDto {
+  @IsString()
+  @MinLength(20)
+  refreshToken: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(128)
+  deviceId?: string;
+}
+
+export class LogoutDto {
+  @IsString()
+  @MinLength(20)
+  refreshToken: string;
+}

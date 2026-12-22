@@ -8,6 +8,216 @@ datasource db {
   shadowDatabaseUrl = env("SHADOW_DATABASE_URL")
 }
 
+enum UserRole {
+  STUDENT
+  BIKER
+  SECURITY
+  SUPER_ADMIN
+}
+
+enum UserStatus {
+  PENDING
+  ACTIVE
+  SUSPENDED
+  REJECTED
+}
+
+enum StudentIdType {
+  FUD_REG
+  NIN
+}
+
+enum VerificationStatus {
+  UNSUBMITTED
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum PaymentMethod {
+  WALLET
+  CASH
+}
+
+enum CampusPlaceCategory {
+  FACULTY
+  GATE
+  HOSTEL
+  LIBRARY
+  ADMIN
+  HEALTH
+  COMMERCIAL
+  OTHER
+}
+
+model User {
+  id           String     @id @default(cuid()) @db.VarChar(64)
+  email        String     @unique @db.VarChar(191)
+  googleSub    String?    @unique @map("google_sub") @db.VarChar(191)
+  phone        String?    @unique @db.VarChar(32)
+  fullName     String?    @map("full_name") @db.VarChar(160)
+  avatarKey    String?    @map("avatar_key") @db.VarChar(255)
+  role         UserRole   @default(STUDENT)
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now()) @map("created_at")
+  updatedAt    DateTime   @updatedAt @map("updated_at")
+
+  studentProfile  StudentProfile?
+  bikerProfile    BikerProfile?
+  refreshTokens   RefreshToken[]
+  trustedContacts TrustedContact[]
+
+  @@index([role, status], map: "idx_users_role_status")
+  @@map("users")
+}
+
+model EmailOtp {
+  id         BigInt    @id @default(autoincrement())
+  email      String    @db.VarChar(191)
+  codeHash   String    @map("code_hash") @db.VarChar(128)
+  deviceId   String    @map("device_id") @db.VarChar(128)
+  attempts   Int       @default(0)
+  expiresAt  DateTime  @map("expires_at")
+  consumedAt DateTime? @map("consumed_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  @@index([email, createdAt], map: "idx_email_otps_email_created")
+  @@index([deviceId, createdAt], map: "idx_email_otps_device_created")
+  @@map("email_otps")
+}
+
+model RefreshToken {
+  id         String    @id @default(cuid()) @db.VarChar(64)
+  userId     String    @map("user_id") @db.VarChar(64)
+  tokenHash  String    @unique @map("token_hash") @db.VarChar(128)
+  familyId   String    @map("family_id") @db.VarChar(64)
+  deviceId   String?   @map("device_id") @db.VarChar(128)
+  expiresAt  DateTime  @map("expires_at")
+  revokedAt  DateTime? @map("revoked_at")
+  createdAt  DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_refresh_tokens_user_id")
+  @@index([familyId], map: "idx_refresh_tokens_family_id")
+  @@map("refresh_tokens")
+}
+
+model StudentProfile {
+  userId               String             @id @map("user_id") @db.VarChar(64)
+  faculty              String?            @db.VarChar(120)
+  idType               StudentIdType?     @map("id_type")
+  idNumber             String?            @unique @map("id_number") @db.VarChar(64)
+  idPhotoKey           String?            @map("id_photo_key") @db.VarChar(255)
+  verificationStatus   VerificationStatus @default(UNSUBMITTED) @map("verification_status")
+  rejectionNote        String?            @map("rejection_note") @db.VarChar(500)
+  defaultPaymentMethod PaymentMethod      @default(WALLET) @map("default_payment_method")
+  notifyArrivalAlerts  Boolean            @default(true) @map("notify_arrival_alerts")
+  notifyCampusNotices  Boolean            @default(true) @map("notify_campus_notices")
+  verifiedAt           DateTime?          @map("verified_at")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([verificationStatus], map: "idx_student_profiles_verif_status")
+  @@map("student_profiles")
+}
+
+model BikerProfile {
+  userId              String             @id @map("user_id") @db.VarChar(64)
+  plateNumber         String?            @unique @map("plate_number") @db.VarChar(32)
+  securityBadgeNo     String?            @unique @map("security_badge_no") @db.VarChar(64)
+  ninNumber           String?            @unique @map("nin_number") @db.VarChar(32)
+  ninPhotoKey         String?            @map("nin_photo_key") @db.VarChar(255)
+  papersPhotoKey      String?            @map("papers_photo_key") @db.VarChar(255)
+  clearancePhotoKey   String?            @map("clearance_photo_key") @db.VarChar(255)
+  verificationStatus  VerificationStatus @default(UNSUBMITTED) @map("verification_status")
+  rejectionNote       String?            @map("rejection_note") @db.VarChar(500)
+  verifiedByUserId    String?            @map("verified_by_user_id") @db.VarChar(64)
+  verifiedAt          DateTime?          @map("verified_at")
+  ratingAvg           Decimal            @default(5.00) @map("rating_avg") @db.Decimal(3, 2)
+  completedTripsCount Int                @default(0) @map("completed_trips_count")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([verificationStatus], map: "idx_biker_profiles_verif_status")
+  @@map("biker_profiles")
+}
+
+model TrustedContact {
+  id           String   @id @default(cuid()) @db.VarChar(64)
+  studentId    String   @map("student_id") @db.VarChar(64)
+  name         String   @db.VarChar(120)
+  relationship String   @db.VarChar(64)
+  phone        String   @db.VarChar(32)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  student User @relation(fields: [studentId], references: [id], onDelete: Cascade)
+
+  @@index([studentId], map: "idx_trusted_contacts_student_id")
+  @@map("trusted_contacts")
+}
+
+model CampusZone {
+  id            String   @id @default(cuid()) @db.VarChar(64)
+  code          String   @unique @db.VarChar(40)
+  name          String   @unique @db.VarChar(120)
+  centerLat     Decimal  @map("center_lat") @db.Decimal(10, 7)
+  centerLng     Decimal  @map("center_lng") @db.Decimal(10, 7)
+  radiusMeters  Int      @default(180) @map("radius_meters")
+  polygonJson   Json?    @map("polygon_json")
+  isActive      Boolean  @default(true) @map("is_active")
+  createdById   String?  @map("created_by_id") @db.VarChar(64)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  places           CampusPlace[]
+  originFares      ZoneFare[]    @relation("OriginZoneFares")
+  destinationFares ZoneFare[]    @relation("DestinationZoneFares")
+
+  @@map("campus_zones")
+}
+
+model CampusPlace {
+  id          String              @id @default(cuid()) @db.VarChar(64)
+  zoneId      String              @map("zone_id") @db.VarChar(64)
+  name        String              @db.VarChar(160)
+  category    CampusPlaceCategory @default(OTHER)
+  aliasesJson Json?               @map("aliases_json")
+  lat         Decimal             @db.Decimal(10, 7)
+  lng         Decimal             @db.Decimal(10, 7)
+  isQuickPick Boolean             @default(false) @map("is_quick_pick")
+  isActive    Boolean             @default(true) @map("is_active")
+  createdById String?             @map("created_by_id") @db.VarChar(64)
+  createdAt   DateTime            @default(now()) @map("created_at")
+  updatedAt   DateTime            @updatedAt @map("updated_at")
+
+  zone CampusZone @relation(fields: [zoneId], references: [id], onDelete: Restrict)
+
+  @@unique([zoneId, name], map: "uq_campus_places_zone_name")
+  @@index([isActive, isQuickPick], map: "idx_campus_places_active_quick")
+  @@map("campus_places")
+}
+
+model ZoneFare {
+  id                String   @id @default(cuid()) @db.VarChar(64)
+  originZoneId      String   @map("origin_zone_id") @db.VarChar(64)
+  destinationZoneId String   @map("destination_zone_id") @db.VarChar(64)
+  fareKobo          BigInt   @map("fare_kobo") @db.BigInt
+  estMinutes        Int      @map("est_minutes")
+  updatedById       String?  @map("updated_by_id") @db.VarChar(64)
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  originZone      CampusZone @relation("OriginZoneFares", fields: [originZoneId], references: [id], onDelete: Restrict)
+  destinationZone CampusZone @relation("DestinationZoneFares", fields: [destinationZoneId], references: [id], onDelete: Restrict)
+
+  @@unique([originZoneId, destinationZoneId], map: "uq_zone_fares_pair")
+  @@map("zone_fares")
+}
+
 /// Append-only security & operations audit trail.
 /// Database role `fud_app` is restricted to SELECT + INSERT only,
 /// reinforced by BEFORE UPDATE / BEFORE DELETE triggers.

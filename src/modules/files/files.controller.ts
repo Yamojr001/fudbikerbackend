@@ -1,0 +1,71 @@
+import {
+  BadRequestException,
+  Controller,
+  Get,
+  Param,
+  Post,
+  Query,
+  Res,
+  UploadedFile,
+  UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { Response } from 'express';
+import { Public } from '../../common/decorators/public.decorator';
+import { FileStorageService } from './file-storage.service';
+
+const ALLOWED_FOLDERS = new Set([
+  'student-id',
+  'biker-nin',
+  'biker-papers',
+  'biker-clearance',
+  'avatar',
+] as const);
+
+type AllowedFolder = 'student-id' | 'biker-nin' | 'biker-papers' | 'biker-clearance' | 'avatar';
+
+@Controller('files')
+export class FilesController {
+  constructor(private readonly fileStorage: FileStorageService) {}
+
+  @Post('upload')
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+    }),
+  )
+  async uploadVerificationImage(
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Query('folder') folderQuery?: string,
+  ) {
+    if (!file) {
+      throw new BadRequestException('Image file is required');
+    }
+    const folder = (folderQuery ?? 'student-id') as AllowedFolder;
+    if (!ALLOWED_FOLDERS.has(folder)) {
+      throw new BadRequestException('Unsupported upload folder');
+    }
+
+    return this.fileStorage.saveVerificationImage(file.buffer, folder);
+  }
+
+  @Public()
+  @Get(':encodedKey')
+  async serveSignedFile(
+    @Param('encodedKey') encodedKey: string,
+    @Query('expires') expires: string,
+    @Query('sig') sig: string,
+    @Res() res: Response,
+  ) {
+    const fileKey = decodeURIComponent(encodedKey);
+    const { buffer, mimeType } = await this.fileStorage.readSignedFile(
+      fileKey,
+      Number(expires),
+      sig ?? '',
+    );
+
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader('Cache-Control', 'private, max-age=60');
+    res.send(buffer);
+  }
+}
