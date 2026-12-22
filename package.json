@@ -19,7 +19,8 @@
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:seed": "ts-node prisma/seed.ts",
-    "db:backup": "bash scripts/backup-db.sh"
+    "db:backup": "bash scripts/backup-db.sh",
+    "db:restore-verify": "bash scripts/restore-verify-db.sh"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
