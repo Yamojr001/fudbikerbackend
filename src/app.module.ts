@@ -7,11 +7,15 @@ import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { AuditLogModule } from './common/services/audit-log.service';
 import { HealthController } from './health/health.controller';
+import { AdminAnalyticsModule } from './modules/admin/admin-analytics.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { DispatchModule } from './modules/dispatch/dispatch.module';
 import { FilesModule } from './modules/files/files.module';
 import { LedgerModule } from './modules/ledger/ledger.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { PlacesModule } from './modules/places/places.module';
+import { SafetyModule } from './modules/safety/safety.module';
+import { TripsModule } from './modules/trips/trips.module';
 import { VerificationModule } from './modules/verification/verification.module';
 import { PrismaModule } from './prisma/prisma.module';
 
@@ -35,8 +39,12 @@ import { PrismaModule } from './prisma/prisma.module';
     LedgerModule,
     PaymentsModule,
     AuthModule,
+    DispatchModule,
     VerificationModule,
     PlacesModule,
+    TripsModule,
+    SafetyModule,
+    AdminAnalyticsModule,
   ],
   controllers: [HealthController],
   providers: [

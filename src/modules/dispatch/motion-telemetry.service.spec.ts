@@ -1,0 +1,108 @@
+import { ForbiddenException } from '@nestjs/common';
+import { UserRole, UserStatus, VerificationStatus } from '@prisma/client';
+import { PrismaService } from '../../prisma/prisma.service';
+import { LedgerService } from '../ledger/ledger.service';
+import { DispatchStoreService } from './dispatch-store.service';
+import { MotionTelemetryService } from './motion-telemetry.service';
+
+describe('MotionTelemetryService', () => {
+  let service: MotionTelemetryService;
+  let prisma: {
+    bikerProfile: { findUnique: jest.Mock };
+    trip: { findFirst: jest.Mock };
+    motionTelemetryLog: { findFirst: jest.Mock; createMany: jest.Mock };
+  };
+  let ledger: { getBikerBalanceKobo: jest.Mock };
+  let store: DispatchStoreService;
+
+  beforeEach(() => {
+    prisma = {
+      bikerProfile: { findUnique: jest.fn() },
+      trip: { findFirst: jest.fn().mockResolvedValue(null) },
+      motionTelemetryLog: {
+        findFirst: jest.fn().mockResolvedValue(null),
+        createMany: jest.fn().mockResolvedValue({ count: 2 }),
+      },
+    };
+    ledger = { getBikerBalanceKobo: jest.fn() };
+    store = new DispatchStoreService();
+    service = new MotionTelemetryService(
+      prisma as unknown as PrismaService,
+      store,
+      ledger as unknown as LedgerService,
+    );
+  });
+
+  it('blocks unverified biker from going online', async () => {
+    prisma.bikerProfile.findUnique.mockResolvedValueOnce({
+      verificationStatus: VerificationStatus.PENDING,
+    });
+
+    await expect(
+      service.goBikerOnline(
+        {
+          id: 'b_1',
+          email: 'b1@fud.edu.ng',
+          fullName: 'Biker',
+          phone: null,
+          role: UserRole.BIKER,
+          status: UserStatus.ACTIVE,
+        },
+        { lat: 11.7104, lng: 9.3826 },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('blocks verified biker from going online when Fee Wallet is below ₦100 (10000 kobo)', async () => {
+    prisma.bikerProfile.findUnique.mockResolvedValueOnce({
+      verificationStatus: VerificationStatus.VERIFIED,
+      plateNumber: 'JGW-412-QA',
+      ratingAvg: 4.9,
+    });
+    ledger.getBikerBalanceKobo.mockResolvedValueOnce(9000n); // ₦90 < ₦100
+
+    await expect(
+      service.goBikerOnline(
+        {
+          id: 'b_1',
+          email: 'b1@fud.edu.ng',
+          fullName: 'Sadiq',
+          phone: null,
+          role: UserRole.BIKER,
+          status: UserStatus.ACTIVE,
+        },
+        { lat: 11.7104, lng: 9.3826 },
+      ),
+    ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('computes Haversine distance deltas across sequential motion samples', async () => {
+    const res = await service.recordSamples(
+      { id: 'b_1', role: UserRole.BIKER },
+      [
+        {
+          lat: 11.7104,
+          lng: 9.3826,
+          accuracyMeters: 5.2,
+          speedMps: 4.5,
+          headingDeg: 90,
+          recordedAt: '2026-12-22T05:00:00.000Z',
+        },
+        {
+          lat: 11.7114,
+          lng: 9.3826,
+          accuracyMeters: 4.8,
+          speedMps: 6.2,
+          headingDeg: 0,
+          recordedAt: '2026-12-22T05:00:05.000Z',
+        },
+      ],
+    );
+
+    expect(res.recordedCount).toBe(2);
+    // 0.001 deg latitude ≈ 111.19 meters
+    expect(res.totalDistanceDeltaMeters).toBeGreaterThan(105);
+    expect(res.totalDistanceDeltaMeters).toBeLessThan(118);
+    expect(prisma.motionTelemetryLog.createMany).toHaveBeenCalledTimes(1);
+  });
+});

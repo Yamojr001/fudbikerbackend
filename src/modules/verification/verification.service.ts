@@ -7,6 +7,7 @@ import {
 import { UserRole, UserStatus, VerificationStatus } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DispatchGateway } from '../dispatch/dispatch.gateway';
 import { FileStorageService } from '../files/file-storage.service';
 import {
   ApproveBikerDto,
@@ -24,6 +25,7 @@ export class VerificationService {
     private readonly prisma: PrismaService,
     private readonly fileStorage: FileStorageService,
     private readonly auditLog: AuditLogService,
+    private readonly dispatchGateway: DispatchGateway,
   ) {}
 
   async submitStudentVerification(userId: string, dto: SubmitStudentVerificationDto) {
@@ -335,6 +337,9 @@ export class VerificationService {
       reason: dto.reason.trim(),
       ipAddress,
     });
+
+    // Immediately remove biker from online dispatch pool and sever active sockets
+    this.dispatchGateway.forceDisconnectUser(targetUserId, dto.reason.trim());
 
     return { userId: targetUserId, status: UserStatus.SUSPENDED };
   }

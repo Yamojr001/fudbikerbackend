@@ -1,0 +1,658 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  PaymentMethod,
+  Trip,
+  TripStatus,
+  UserRole,
+  UserStatus,
+  VerificationStatus,
+} from '@prisma/client';
+import * as crypto from 'crypto';
+import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { haversineDistanceMeters } from '../../common/utils/geo.util';
+import { PrismaService } from '../../prisma/prisma.service';
+import { DispatchGateway } from '../dispatch/dispatch.gateway';
+import { DispatchStoreService } from '../dispatch/dispatch-store.service';
+import {
+  APP_FEE_KOBO,
+  BIKER_MIN_ONLINE_BALANCE_KOBO,
+} from '../ledger/ledger.constants';
+import { LedgerService } from '../ledger/ledger.service';
+import { PlacesService } from '../places/places.service';
+import { CancelTripDto, CreateTripDto, RateTripDto } from './dto/trips.dto';
+
+const ACTIVE_TRIP_STATUSES: TripStatus[] = [
+  TripStatus.REQUESTED,
+  TripStatus.MATCHING,
+  TripStatus.ASSIGNED,
+  TripStatus.ARRIVED,
+  TripStatus.IN_PROGRESS,
+];
+
+@Injectable()
+export class TripsService {
+  private readonly declinedBikersByTrip = new Map<string, Set<string>>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly placesService: PlacesService,
+    private readonly ledgerService: LedgerService,
+    private readonly dispatchStore: DispatchStoreService,
+    private readonly dispatchGateway: DispatchGateway,
+  ) {}
+
+  async createTrip(student: AuthenticatedUser, dto: CreateTripDto) {
+    if (student.role !== UserRole.STUDENT) {
+      throw new ForbiddenException('Only student accounts can request a campus bike');
+    }
+
+    const existingActive = await this.prisma.trip.findFirst({
+      where: { studentId: student.id, status: { in: ACTIVE_TRIP_STATUSES } },
+      select: { id: true, status: true },
+    });
+    if (existingActive) {
+      throw new ConflictException('You already have an active ride in progress');
+    }
+
+    // Resolve destination coordinates & official pricing zones
+    let originZoneId = dto.originZoneId;
+    let destinationZoneId = dto.destinationZoneId;
+    let dropoffLabel = dto.dropoffLabel?.trim();
+    let dropoffLat = dto.dropoffLat;
+    let dropoffLng = dto.dropoffLng;
+
+    if (dto.originPlaceId) {
+      const originPlace = await this.prisma.campusPlace.findUnique({
+        where: { id: dto.originPlaceId },
+      });
+      if (!originPlace) throw new NotFoundException('Origin campus place not found');
+      originZoneId = originPlace.zoneId;
+    } else if (!originZoneId) {
+      const nearest = await this.placesService.findNearestCampusPlace(dto.pickupLat, dto.pickupLng);
+      originZoneId = nearest.zone?.id ?? nearest.place.zoneId;
+    }
+
+    if (dto.destinationPlaceId) {
+      const destPlace = await this.prisma.campusPlace.findUnique({
+        where: { id: dto.destinationPlaceId },
+      });
+      if (!destPlace) throw new NotFoundException('Destination campus place not found');
+      destinationZoneId = destPlace.zoneId;
+      dropoffLabel = dropoffLabel || destPlace.name;
+      dropoffLat = dropoffLat ?? Number(destPlace.lat);
+      dropoffLng = dropoffLng ?? Number(destPlace.lng);
+    } else if (destinationZoneId) {
+      const destZone = await this.prisma.campusZone.findUnique({
+        where: { id: destinationZoneId },
+      });
+      if (!destZone) throw new NotFoundException('Destination pricing zone not found');
+      dropoffLabel = dropoffLabel || destZone.name;
+      dropoffLat = dropoffLat ?? Number(destZone.centerLat);
+      dropoffLng = dropoffLng ?? Number(destZone.centerLng);
+    }
+
+    if (!originZoneId || !destinationZoneId || dropoffLat === undefined || dropoffLng === undefined) {
+      throw new BadRequestException('Destination campus place or zone is required');
+    }
+
+    const quote = await this.placesService.getFareQuote({
+      originZoneId,
+      destinationZoneId,
+    });
+
+    if (dto.paymentMethod === PaymentMethod.WALLET) {
+      const wallet = await this.ledgerService.ensureUserWallet(student.id, UserRole.STUDENT);
+      if (wallet.cachedBalanceKobo < BigInt(quote.fareKobo)) {
+        throw new BadRequestException(
+          'Insufficient Campus Wallet balance. Top up your wallet or switch to Cash.',
+        );
+      }
+    }
+
+    const pinCode = crypto.randomInt(1000, 10_000).toString();
+    const shareToken = crypto.randomBytes(18).toString('base64url');
+
+    const trip = await this.prisma.trip.create({
+      data: {
+        studentId: student.id,
+        originZoneId,
+        destinationZoneId,
+        originPlaceId: dto.originPlaceId ?? null,
+        destinationPlaceId: dto.destinationPlaceId ?? null,
+        pickupLabel: dto.pickupLabel.trim(),
+        pickupLat: dto.pickupLat.toFixed(7),
+        pickupLng: dto.pickupLng.toFixed(7),
+        dropoffLabel: dropoffLabel ?? 'Campus Destination',
+        dropoffLat: dropoffLat.toFixed(7),
+        dropoffLng: dropoffLng.toFixed(7),
+        fareKobo: BigInt(quote.fareKobo),
+        appFeeKobo: APP_FEE_KOBO,
+        estMinutes: quote.estMinutes,
+        paymentMethod: dto.paymentMethod,
+        status: TripStatus.MATCHING,
+        pinCode,
+        shareToken,
+      },
+    });
+
+    const offeredBikersCount = this.dispatchOfferToNearestBikers(trip);
+
+    return {
+      ...this.serializeTripForRole(trip, UserRole.STUDENT),
+      offeredBikersCount,
+    };
+  }
+
+  async getActiveTrip(user: AuthenticatedUser) {
+    const where =
+      user.role === UserRole.BIKER
+        ? { bikerId: user.id, status: { in: ACTIVE_TRIP_STATUSES } }
+        : { studentId: user.id, status: { in: ACTIVE_TRIP_STATUSES } };
+
+    const trip = await this.prisma.trip.findFirst({
+      where,
+      include: {
+        student: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            studentProfile: { select: { faculty: true, verificationStatus: true } },
+          },
+        },
+        biker: {
+          select: {
+            id: true,
+            fullName: true,
+            phone: true,
+            bikerProfile: {
+              select: {
+                plateNumber: true,
+                securityBadgeNo: true,
+                ratingAvg: true,
+                completedTripsCount: true,
+                verificationStatus: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!trip) return { activeTrip: null };
+
+    const bikerPresence = trip.bikerId ? this.dispatchStore.getOnlineBiker(trip.bikerId) : null;
+    const motionPoints = await this.prisma.motionTelemetryLog.findMany({
+      where: { tripId: trip.id },
+      orderBy: { recordedAt: 'asc' },
+      take: 300,
+      select: {
+        lat: true,
+        lng: true,
+        headingDeg: true,
+        speedMps: true,
+        motionState: true,
+        recordedAt: true,
+      },
+    });
+
+    return {
+      activeTrip: {
+        ...this.serializeTripForRole(trip, user.role),
+        student: {
+          id: trip.student.id,
+          fullName: trip.student.fullName,
+          phone: trip.student.phone,
+          faculty: trip.student.studentProfile?.faculty ?? null,
+          verified: trip.student.studentProfile?.verificationStatus === VerificationStatus.VERIFIED,
+        },
+        biker: trip.biker
+          ? {
+              id: trip.biker.id,
+              fullName: trip.biker.fullName,
+              phone: trip.biker.phone,
+              plateNumber: trip.biker.bikerProfile?.plateNumber ?? null,
+              securityBadgeNo: trip.biker.bikerProfile?.securityBadgeNo ?? null,
+              ratingAvg: Number(trip.biker.bikerProfile?.ratingAvg ?? 5),
+              completedTripsCount: trip.biker.bikerProfile?.completedTripsCount ?? 0,
+              verified:
+                trip.biker.bikerProfile?.verificationStatus === VerificationStatus.VERIFIED,
+              liveLocation: bikerPresence
+                ? {
+                    lat: bikerPresence.lat,
+                    lng: bikerPresence.lng,
+                    headingDeg: bikerPresence.headingDeg,
+                    speedMps: bikerPresence.speedMps,
+                    motionState: bikerPresence.motionState,
+                    lastSeenAt: bikerPresence.lastSeenAt,
+                  }
+                : null,
+            }
+          : null,
+        motionTrail: motionPoints.map((pt) => ({
+          lat: Number(pt.lat),
+          lng: Number(pt.lng),
+          headingDeg: Number(pt.headingDeg),
+          speedMps: Number(pt.speedMps),
+          motionState: pt.motionState,
+          recordedAt: pt.recordedAt,
+        })),
+      },
+    };
+  }
+
+  async acceptTrip(biker: AuthenticatedUser, tripId: string) {
+    if (biker.role !== UserRole.BIKER || biker.status !== UserStatus.ACTIVE) {
+      throw new ForbiddenException('Only active verified bikers can accept trips');
+    }
+
+    const profile = await this.prisma.bikerProfile.findUnique({ where: { userId: biker.id } });
+    if (!profile || profile.verificationStatus !== VerificationStatus.VERIFIED) {
+      throw new ForbiddenException('Biker verification is required before accepting trips');
+    }
+
+    const walletBalance = await this.ledgerService.getBikerBalanceKobo(biker.id);
+    if (walletBalance < BIKER_MIN_ONLINE_BALANCE_KOBO) {
+      throw new ForbiddenException('Fee Wallet balance must be at least ₦100 to accept trips');
+    }
+
+    const existingBikerTrip = await this.prisma.trip.findFirst({
+      where: { bikerId: biker.id, status: { in: ACTIVE_TRIP_STATUSES } },
+      select: { id: true },
+    });
+    if (existingBikerTrip) {
+      throw new ConflictException('Finish your current active trip before accepting another');
+    }
+
+    // Atomic compare-and-swap prevents double assignment across concurrent biker accepts
+    const claimed = await this.prisma.trip.updateMany({
+      where: { id: tripId, status: TripStatus.MATCHING, bikerId: null },
+      data: {
+        bikerId: biker.id,
+        status: TripStatus.ASSIGNED,
+        matchedAt: new Date(),
+      },
+    });
+
+    if (claimed.count === 0) {
+      throw new ConflictException('Trip has already been accepted or cancelled');
+    }
+
+    this.dispatchStore.setBikerActiveTrip(biker.id, tripId);
+    this.declinedBikersByTrip.delete(tripId);
+
+    const trip = await this.prisma.trip.findUniqueOrThrow({ where: { id: tripId } });
+    const studentPayload = this.serializeTripForRole(trip, UserRole.STUDENT);
+    const bikerPayload = this.serializeTripForRole(trip, UserRole.BIKER);
+
+    this.dispatchGateway.emitToUser(trip.studentId, 'trip:assigned', {
+      trip: studentPayload,
+      biker: {
+        id: biker.id,
+        fullName: biker.fullName,
+        phone: biker.phone,
+        plateNumber: profile.plateNumber,
+        ratingAvg: Number(profile.ratingAvg),
+      },
+    });
+
+    return bikerPayload;
+  }
+
+  async declineTrip(biker: AuthenticatedUser, tripId: string) {
+    const trip = await this.prisma.trip.findUnique({ where: { id: tripId } });
+    if (!trip || trip.status !== TripStatus.MATCHING) {
+      return { declined: true, reassignedCount: 0 };
+    }
+
+    const declined = this.declinedBikersByTrip.get(tripId) ?? new Set<string>();
+    declined.add(biker.id);
+    this.declinedBikersByTrip.set(tripId, declined);
+
+    const reassignedCount = this.dispatchOfferToNearestBikers(trip, declined);
+    return { declined: true, reassignedCount };
+  }
+
+  async markArrived(biker: AuthenticatedUser, tripId: string) {
+    const trip = await this.prisma.trip.findFirst({
+      where: { id: tripId, bikerId: biker.id },
+    });
+    if (!trip) throw new NotFoundException('Active trip not found');
+    if (trip.status !== TripStatus.ASSIGNED) {
+      throw new BadRequestException(`Cannot mark arrived from status ${trip.status}`);
+    }
+
+    const updated = await this.prisma.trip.update({
+      where: { id: trip.id },
+      data: { status: TripStatus.ARRIVED, arrivedAt: new Date() },
+    });
+
+    this.dispatchGateway.emitToUser(updated.studentId, 'trip:updated', {
+      trip: this.serializeTripForRole(updated, UserRole.STUDENT),
+    });
+
+    return this.serializeTripForRole(updated, UserRole.BIKER);
+  }
+
+  async verifyPinAndStart(biker: AuthenticatedUser, tripId: string, pinCode: string) {
+    const trip = await this.prisma.trip.findFirst({
+      where: { id: tripId, bikerId: biker.id },
+    });
+    if (!trip) throw new NotFoundException('Active trip not found');
+    if (trip.status !== TripStatus.ARRIVED && trip.status !== TripStatus.ASSIGNED) {
+      throw new BadRequestException(`Trip cannot be started from status ${trip.status}`);
+    }
+
+    const expected = Buffer.from(trip.pinCode);
+    const provided = Buffer.from(pinCode);
+    const valid = expected.length === provided.length && crypto.timingSafeEqual(expected, provided);
+
+    if (!valid) {
+      throw new BadRequestException('Incorrect 4-digit Trip PIN. Ask the student to confirm.');
+    }
+
+    const now = new Date();
+    const updated = await this.prisma.trip.update({
+      where: { id: trip.id },
+      data: {
+        status: TripStatus.IN_PROGRESS,
+        arrivedAt: trip.arrivedAt ?? now,
+        pinVerifiedAt: now,
+        startedAt: now,
+      },
+    });
+
+    this.dispatchGateway.emitToUser(updated.studentId, 'trip:started', {
+      trip: this.serializeTripForRole(updated, UserRole.STUDENT),
+    });
+
+    return this.serializeTripForRole(updated, UserRole.BIKER);
+  }
+
+  async completeTrip(biker: AuthenticatedUser, tripId: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const trip = await tx.trip.findFirst({
+        where: { id: tripId, bikerId: biker.id },
+      });
+      if (!trip) throw new NotFoundException('Active trip not found');
+      if (trip.status !== TripStatus.IN_PROGRESS) {
+        throw new BadRequestException('Only an in-progress PIN-verified trip can be completed');
+      }
+
+      const routeLabel = `${trip.pickupLabel} → ${trip.dropoffLabel}`;
+
+      // Atomically execute Phase 2 double-entry kobo ledger settlement (biker-charged ₦10)
+      if (trip.paymentMethod === PaymentMethod.WALLET) {
+        await this.ledgerService.settleWalletTrip({
+          tripId: trip.id,
+          studentId: trip.studentId,
+          bikerId: biker.id,
+          fareKobo: trip.fareKobo,
+          appFeeKobo: trip.appFeeKobo,
+          routeLabel,
+          tx,
+        });
+      } else {
+        await this.ledgerService.chargeCashTripFee({
+          tripId: trip.id,
+          bikerId: biker.id,
+          appFeeKobo: trip.appFeeKobo,
+          routeLabel,
+          tx,
+        });
+      }
+
+      const completed = await tx.trip.update({
+        where: { id: trip.id },
+        data: {
+          status: TripStatus.COMPLETED,
+          completedAt: new Date(),
+        },
+      });
+
+      await tx.bikerProfile.update({
+        where: { userId: biker.id },
+        data: { completedTripsCount: { increment: 1 } },
+      });
+
+      return completed;
+    });
+
+    this.dispatchStore.setBikerActiveTrip(biker.id, null);
+
+    this.dispatchGateway.emitToUser(result.studentId, 'trip:completed', {
+      trip: this.serializeTripForRole(result, UserRole.STUDENT),
+    });
+    this.dispatchGateway.emitToUser(biker.id, 'trip:completed', {
+      trip: this.serializeTripForRole(result, UserRole.BIKER),
+    });
+
+    return this.serializeTripForRole(result, UserRole.BIKER);
+  }
+
+  async cancelTrip(user: AuthenticatedUser, tripId: string, dto: CancelTripDto) {
+    const trip = await this.prisma.trip.findUnique({ where: { id: tripId } });
+    if (!trip) throw new NotFoundException('Trip not found');
+
+    const isParticipant = trip.studentId === user.id || trip.bikerId === user.id;
+    if (!isParticipant) {
+      throw new ForbiddenException('You cannot cancel a trip you are not part of');
+    }
+    if (
+      trip.status === TripStatus.IN_PROGRESS ||
+      trip.status === TripStatus.COMPLETED ||
+      trip.status === TripStatus.CANCELLED
+    ) {
+      throw new BadRequestException(`Trip cannot be cancelled once ${trip.status}`);
+    }
+
+    const updated = await this.prisma.trip.update({
+      where: { id: trip.id },
+      data: {
+        status: TripStatus.CANCELLED,
+        cancelledAt: new Date(),
+        cancelReason: dto.reason?.trim() ?? `Cancelled by ${user.role.toLowerCase()}`,
+      },
+    });
+
+    if (trip.bikerId) {
+      this.dispatchStore.setBikerActiveTrip(trip.bikerId, null);
+      this.dispatchGateway.emitToUser(trip.bikerId, 'trip:cancelled', {
+        tripId: updated.id,
+        reason: updated.cancelReason,
+      });
+    }
+    this.dispatchGateway.emitToUser(trip.studentId, 'trip:cancelled', {
+      tripId: updated.id,
+      reason: updated.cancelReason,
+    });
+    this.declinedBikersByTrip.delete(trip.id);
+
+    return this.serializeTripForRole(updated, user.role);
+  }
+
+  async rateTrip(student: AuthenticatedUser, tripId: string, dto: RateTripDto) {
+    const trip = await this.prisma.trip.findFirst({
+      where: { id: tripId, studentId: student.id, status: TripStatus.COMPLETED },
+    });
+    if (!trip || !trip.bikerId) {
+      throw new NotFoundException('Completed trip not found');
+    }
+
+    await this.prisma.trip.update({
+      where: { id: trip.id },
+      data: {
+        studentRating: dto.rating,
+        studentRatingNote: dto.note?.trim() ?? null,
+      },
+    });
+
+    const agg = await this.prisma.trip.aggregate({
+      where: { bikerId: trip.bikerId, studentRating: { not: null } },
+      _avg: { studentRating: true },
+    });
+
+    if (agg._avg.studentRating !== null) {
+      await this.prisma.bikerProfile.update({
+        where: { userId: trip.bikerId },
+        data: { ratingAvg: agg._avg.studentRating.toFixed(2) },
+      });
+    }
+
+    return { rated: true, rating: dto.rating };
+  }
+
+  async getHistory(user: AuthenticatedUser) {
+    const where =
+      user.role === UserRole.BIKER ? { bikerId: user.id } : { studentId: user.id };
+
+    const trips = await this.prisma.trip.findMany({
+      where,
+      include: {
+        biker: {
+          select: {
+            fullName: true,
+            bikerProfile: { select: { plateNumber: true } },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 40,
+    });
+
+    return trips.map((t) => ({
+      ...this.serializeTripForRole(t, user.role),
+      bikerName: t.biker?.fullName ?? null,
+      bikerPlate: t.biker?.bikerProfile?.plateNumber ?? null,
+    }));
+  }
+
+  async getSharedLiveTrip(shareToken: string) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { shareToken },
+      include: {
+        biker: {
+          select: {
+            fullName: true,
+            bikerProfile: { select: { plateNumber: true, securityBadgeNo: true } },
+          },
+        },
+      },
+    });
+
+    if (!trip) throw new NotFoundException('Shared trip link is invalid');
+    if (trip.status === TripStatus.COMPLETED || trip.status === TripStatus.CANCELLED) {
+      return {
+        active: false,
+        status: trip.status,
+        completedAt: trip.completedAt,
+        cancelledAt: trip.cancelledAt,
+      };
+    }
+
+    const liveBiker = trip.bikerId ? this.dispatchStore.getOnlineBiker(trip.bikerId) : null;
+    return {
+      active: true,
+      status: trip.status,
+      pickupLabel: trip.pickupLabel,
+      dropoffLabel: trip.dropoffLabel,
+      pickup: { lat: Number(trip.pickupLat), lng: Number(trip.pickupLng) },
+      dropoff: { lat: Number(trip.dropoffLat), lng: Number(trip.dropoffLng) },
+      biker: trip.biker
+        ? {
+            fullName: trip.biker.fullName,
+            plateNumber: trip.biker.bikerProfile?.plateNumber ?? null,
+            securityBadgeNo: trip.biker.bikerProfile?.securityBadgeNo ?? null,
+            liveLocation: liveBiker
+              ? {
+                  lat: liveBiker.lat,
+                  lng: liveBiker.lng,
+                  headingDeg: liveBiker.headingDeg,
+                  speedMps: liveBiker.speedMps,
+                  motionState: liveBiker.motionState,
+                  lastSeenAt: liveBiker.lastSeenAt,
+                }
+              : null,
+          }
+        : null,
+    };
+  }
+
+  private dispatchOfferToNearestBikers(trip: Trip, exclude?: Set<string>): number {
+    const candidates = this.dispatchStore.findNearestAvailableBikers(
+      Number(trip.pickupLat),
+      Number(trip.pickupLng),
+      { excludeBikerIds: exclude, limit: 3 },
+    );
+
+    const fareKobo = Number(trip.fareKobo);
+    const appFeeKobo = Number(trip.appFeeKobo);
+
+    for (const candidate of candidates) {
+      const pickupDistanceMeters = Math.round(
+        haversineDistanceMeters(
+          candidate.lat,
+          candidate.lng,
+          Number(trip.pickupLat),
+          Number(trip.pickupLng),
+        ),
+      );
+      this.dispatchGateway.emitToUser(candidate.bikerId, 'trip:offer', {
+        tripId: trip.id,
+        pickupLabel: trip.pickupLabel,
+        dropoffLabel: trip.dropoffLabel,
+        pickupLat: Number(trip.pickupLat),
+        pickupLng: Number(trip.pickupLng),
+        pickupDistanceMeters,
+        fareKobo,
+        appFeeKobo,
+        bikerNetWalletKobo: fareKobo - appFeeKobo,
+        paymentMethod: trip.paymentMethod,
+        offerExpiresInSeconds: 15,
+      });
+    }
+
+    return candidates.length;
+  }
+
+  private serializeTripForRole(trip: Trip, role: UserRole) {
+    const fareKobo = Number(trip.fareKobo);
+    const appFeeKobo = Number(trip.appFeeKobo);
+
+    return {
+      id: trip.id,
+      status: trip.status,
+      pickupLabel: trip.pickupLabel,
+      pickupLat: Number(trip.pickupLat),
+      pickupLng: Number(trip.pickupLng),
+      dropoffLabel: trip.dropoffLabel,
+      dropoffLat: Number(trip.dropoffLat),
+      dropoffLng: Number(trip.dropoffLng),
+      originZoneId: trip.originZoneId,
+      destinationZoneId: trip.destinationZoneId,
+      fareKobo,
+      appFeeKobo,
+      bikerNetWalletKobo: fareKobo - appFeeKobo,
+      estMinutes: trip.estMinutes,
+      paymentMethod: trip.paymentMethod,
+      // Security: 4-digit PIN is strictly visible ONLY to the Student — never sent to Bikers
+      ...(role === UserRole.STUDENT ? { pinCode: trip.pinCode, shareToken: trip.shareToken } : {}),
+      matchedAt: trip.matchedAt,
+      arrivedAt: trip.arrivedAt,
+      pinVerifiedAt: trip.pinVerifiedAt,
+      startedAt: trip.startedAt,
+      completedAt: trip.completedAt,
+      cancelledAt: trip.cancelledAt,
+      cancelReason: trip.cancelReason,
+      studentRating: trip.studentRating,
+      createdAt: trip.createdAt,
+    };
+  }
+}
