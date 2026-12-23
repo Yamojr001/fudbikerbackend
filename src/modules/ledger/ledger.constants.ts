@@ -2,7 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { LedgerAccountType } from '@prisma/client';
 
 export const APP_FEE_KOBO = 1000n; // ₦10 flat app fee charged from biker
-export const BIKER_MIN_ONLINE_BALANCE_KOBO = 10_000n; // ₦100 minimum biker fee wallet balance
+export const BIKER_MIN_ONLINE_BALANCE_KOBO = 1_000n; // ₦10 (1,000 kobo) minimum biker fee wallet balance
 
 export const SYSTEM_ACCOUNT_CODES: Record<
   Exclude<LedgerAccountType, 'STUDENT_WALLET' | 'BIKER_WALLET'>,

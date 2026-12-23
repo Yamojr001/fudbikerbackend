@@ -51,7 +51,7 @@ export class MotionTelemetryService {
     const walletBalanceKobo = await this.ledgerService.getBikerBalanceKobo(user.id);
     if (walletBalanceKobo < BIKER_MIN_ONLINE_BALANCE_KOBO) {
       throw new ForbiddenException(
-        'Fee Wallet balance must be at least ₦100 to go online. Top up your Fee Wallet first.',
+        'Fee Wallet balance must be at least ₦10 (1,000 kobo) to go online. Top up your Fee Wallet first.',
       );
     }
 

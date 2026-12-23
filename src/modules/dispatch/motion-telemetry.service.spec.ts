@@ -53,13 +53,13 @@ describe('MotionTelemetryService', () => {
     ).rejects.toThrow(ForbiddenException);
   });
 
-  it('blocks verified biker from going online when Fee Wallet is below ₦100 (10000 kobo)', async () => {
+  it('blocks verified biker from going online when Fee Wallet is below ₦10 (1000 kobo)', async () => {
     prisma.bikerProfile.findUnique.mockResolvedValueOnce({
       verificationStatus: VerificationStatus.VERIFIED,
       plateNumber: 'JGW-412-QA',
       ratingAvg: 4.9,
     });
-    ledger.getBikerBalanceKobo.mockResolvedValueOnce(9000n); // ₦90 < ₦100
+    ledger.getBikerBalanceKobo.mockResolvedValueOnce(900n); // ₦9 < ₦10
 
     await expect(
       service.goBikerOnline(
@@ -74,6 +74,30 @@ describe('MotionTelemetryService', () => {
         { lat: 11.7104, lng: 9.3826 },
       ),
     ).rejects.toThrow(ForbiddenException);
+  });
+
+  it('allows verified biker to go online with exactly ₦10 (1000 kobo) in Fee Wallet', async () => {
+    prisma.bikerProfile.findUnique.mockResolvedValueOnce({
+      verificationStatus: VerificationStatus.VERIFIED,
+      plateNumber: 'JGW-412-QA',
+      ratingAvg: 4.9,
+    });
+    ledger.getBikerBalanceKobo.mockResolvedValueOnce(1000n); // ₦10 == 1000 kobo
+
+    const res = await service.goBikerOnline(
+      {
+        id: 'b_1',
+        email: 'b1@fud.edu.ng',
+        fullName: 'Sadiq',
+        phone: null,
+        role: UserRole.BIKER,
+        status: UserStatus.ACTIVE,
+      },
+      { lat: 11.707, lng: 9.367 },
+    );
+
+    expect(res.online).toBe(true);
+    expect(res.walletBalanceKobo).toBe(1000);
   });
 
   it('computes Haversine distance deltas across sequential motion samples', async () => {

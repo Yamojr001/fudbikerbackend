@@ -192,7 +192,7 @@ describe('Phase 3 Dispatch, Motion Telemetry, 4-Digit PIN & SOS Break-Glass (e2e
       .send({ securityBadgeNo: `FUD-SEC-${suffix.slice(-5)}` })
       .expect(201);
 
-    // 3. Verified biker goes online (Fee Wallet = ₦200 >= ₦100)
+    // 3. Verified biker goes online (Fee Wallet = ₦200 >= ₦10)
     const onlineRes = await request(app.getHttpServer())
       .post('/api/v1/biker/online')
       .set('Authorization', `Bearer ${bikerToken}`)

@@ -277,7 +277,7 @@ export class TripsService implements OnModuleDestroy {
 
     const walletBalance = await this.ledgerService.getBikerBalanceKobo(biker.id);
     if (walletBalance < BIKER_MIN_ONLINE_BALANCE_KOBO) {
-      throw new ForbiddenException('Fee Wallet balance must be at least ₦100 to accept trips');
+      throw new ForbiddenException('Fee Wallet balance must be at least ₦10 (1,000 kobo) to accept trips');
     }
 
     const existingBikerTrip = await this.prisma.trip.findFirst({
