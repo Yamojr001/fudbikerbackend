@@ -6,7 +6,12 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
-import { haversineDistanceMeters, isPointInPolygon } from '../../common/utils/geo.util';
+import {
+  computePolygonAreaSqMeters,
+  computePolygonBounds,
+  haversineDistanceMeters,
+  isPointInPolygon,
+} from '../../common/utils/geo.util';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   BulkUpsertFaresDto,
@@ -38,14 +43,22 @@ export class PlacesService {
 
   async createZone(actorUserId: string, dto: CreateCampusZoneDto, ipAddress?: string) {
     try {
+      const hasPolygon = Array.isArray(dto.polygon) && dto.polygon.length >= 3;
+      const polyBounds = hasPolygon ? computePolygonBounds(dto.polygon!) : null;
+      const centerLat = polyBounds ? polyBounds.centerLat : dto.centerLat;
+      const centerLng = polyBounds ? polyBounds.centerLng : dto.centerLng;
+      const radiusMeters = dto.radiusMeters ?? polyBounds?.radiusMeters ?? 180;
+
       const created = await this.prisma.campusZone.create({
         data: {
           code: dto.code.trim().toUpperCase(),
           name: dto.name.trim(),
-          centerLat: dto.centerLat.toFixed(7),
-          centerLng: dto.centerLng.toFixed(7),
-          radiusMeters: dto.radiusMeters ?? 180,
-          polygonJson: dto.polygon ? (dto.polygon as unknown as Prisma.InputJsonValue) : Prisma.JsonNull,
+          centerLat: centerLat.toFixed(7),
+          centerLng: centerLng.toFixed(7),
+          radiusMeters,
+          polygonJson: hasPolygon
+            ? (dto.polygon as unknown as Prisma.InputJsonValue)
+            : Prisma.JsonNull,
           createdById: actorUserId,
         },
       });
@@ -53,7 +66,7 @@ export class PlacesService {
       await this.auditLog.record({
         actorUserId,
         action: 'CAMPUS_ZONE_CREATED',
-        reason: `Created zone ${created.code} (${created.name})`,
+        reason: `Created ${hasPolygon ? `polygon (${dto.polygon!.length} pts)` : `circle (${radiusMeters}m)`} zone ${created.code} (${created.name})`,
         ipAddress,
       });
 
@@ -75,17 +88,28 @@ export class PlacesService {
     const existing = await this.prisma.campusZone.findUnique({ where: { id: zoneId } });
     if (!existing) throw new NotFoundException('Campus zone not found');
 
+    const hasNewPolygon = Array.isArray(dto.polygon) && dto.polygon.length >= 3;
+    const polyBounds = hasNewPolygon ? computePolygonBounds(dto.polygon!) : null;
+    const nextCenterLat =
+      dto.centerLat !== undefined ? dto.centerLat : polyBounds?.centerLat;
+    const nextCenterLng =
+      dto.centerLng !== undefined ? dto.centerLng : polyBounds?.centerLng;
+    const nextRadius =
+      dto.radiusMeters !== undefined ? dto.radiusMeters : polyBounds?.radiusMeters;
+
     const updated = await this.prisma.campusZone.update({
       where: { id: zoneId },
       data: {
         name: dto.name?.trim(),
-        centerLat: dto.centerLat !== undefined ? dto.centerLat.toFixed(7) : undefined,
-        centerLng: dto.centerLng !== undefined ? dto.centerLng.toFixed(7) : undefined,
-        radiusMeters: dto.radiusMeters,
+        centerLat: nextCenterLat !== undefined ? nextCenterLat.toFixed(7) : undefined,
+        centerLng: nextCenterLng !== undefined ? nextCenterLng.toFixed(7) : undefined,
+        radiusMeters: nextRadius,
         polygonJson:
-          dto.polygon !== undefined
-            ? (dto.polygon as unknown as Prisma.InputJsonValue)
-            : undefined,
+          dto.polygon === null
+            ? Prisma.JsonNull
+            : dto.polygon !== undefined
+              ? (dto.polygon as unknown as Prisma.InputJsonValue)
+              : undefined,
         isActive: dto.isActive,
       },
     });
@@ -93,7 +117,7 @@ export class PlacesService {
     await this.auditLog.record({
       actorUserId,
       action: 'CAMPUS_ZONE_UPDATED',
-      reason: `Updated zone ${updated.code}`,
+      reason: `Updated zone ${updated.code} (${hasNewPolygon ? 'POLYGON' : dto.polygon === null ? 'CIRCLE' : 'METADATA'})`,
       ipAddress,
     });
 
@@ -243,39 +267,78 @@ export class PlacesService {
       throw new NotFoundException('No active campus places configured');
     }
 
-    // 1. Check polygon containment first for sub-meter campus zone matching
-    let matchedZone = zones.find((zone) => {
-      const polygon = this.parsePolygon(zone.polygonJson);
-      return polygon ? isPointInPolygon(lat, lng, polygon) : false;
-    });
+    // 1. Check polygon containment first (supports both on-campus & off-campus custom polygons).
+    // If nested/overlapping polygons match, prefer the smallest-area polygon.
+    const containingPolygons = zones
+      .map((zone) => ({ zone, polygon: this.parsePolygon(zone.polygonJson) }))
+      .filter(
+        (entry): entry is { zone: (typeof zones)[number]; polygon: LatLngPointDto[] } =>
+          entry.polygon !== null && isPointInPolygon(lat, lng, entry.polygon),
+      )
+      .sort(
+        (a, b) =>
+          computePolygonAreaSqMeters(a.polygon) - computePolygonAreaSqMeters(b.polygon),
+      );
 
-    // 2. Find nearest active campus place using Haversine distance
-    let nearestPlace = places[0];
-    let minDistance = haversineDistanceMeters(lat, lng, Number(places[0].lat), Number(places[0].lng));
+    let matchedZone: (typeof zones)[number] | undefined = containingPolygons[0]?.zone;
+    let matchedInsideExplicitZone = Boolean(matchedZone);
 
-    for (let i = 1; i < places.length; i++) {
-      const dist = haversineDistanceMeters(lat, lng, Number(places[i].lat), Number(places[i].lng));
-      if (dist < minDistance) {
-        minDistance = dist;
-        nearestPlace = places[i];
+    // 2. If not inside a polygon, check containing circle zones (smallest radius / closest center wins)
+    if (!matchedZone) {
+      const containingCircles = zones
+        .filter((zone) => !this.parsePolygon(zone.polygonJson))
+        .map((zone) => ({
+          zone,
+          dist: haversineDistanceMeters(lat, lng, Number(zone.centerLat), Number(zone.centerLng)),
+        }))
+        .filter((entry) => entry.dist <= entry.zone.radiusMeters)
+        .sort((a, b) => a.zone.radiusMeters - b.zone.radiusMeters || a.dist - b.dist);
+
+      if (containingCircles[0]) {
+        matchedZone = containingCircles[0].zone;
+        matchedInsideExplicitZone = true;
       }
     }
 
-    // 3. Fallback zone: containing radius or nearest place's zone
+    // 3. Prefer nearest active place inside the matched zone (if any); else nearest active place overall
+    const matchedZoneId = matchedZone?.id;
+    const candidatePlaces = matchedZoneId
+      ? places.filter((p) => p.zoneId === matchedZoneId)
+      : [];
+    const searchPool = candidatePlaces.length > 0 ? candidatePlaces : places;
+
+    let nearestPlace = searchPool[0];
+    let minDistance = haversineDistanceMeters(
+      lat,
+      lng,
+      Number(searchPool[0].lat),
+      Number(searchPool[0].lng),
+    );
+
+    for (let i = 1; i < searchPool.length; i++) {
+      const dist = haversineDistanceMeters(
+        lat,
+        lng,
+        Number(searchPool[i].lat),
+        Number(searchPool[i].lng),
+      );
+      if (dist < minDistance) {
+        minDistance = dist;
+        nearestPlace = searchPool[i];
+      }
+    }
+
+    // 4. Fallback zone: nearest place's zone
     if (!matchedZone) {
-      matchedZone =
-        zones.find(
-          (zone) =>
-            haversineDistanceMeters(lat, lng, Number(zone.centerLat), Number(zone.centerLng)) <=
-            zone.radiusMeters,
-        ) ?? zones.find((zone) => zone.id === nearestPlace.zoneId);
+      matchedZone = zones.find((zone) => zone.id === nearestPlace.zoneId);
     }
 
     return {
       place: this.serializePlace(nearestPlace),
       zone: matchedZone ? this.serializeZone(matchedZone) : null,
       distanceMeters: Math.round(minDistance * 10) / 10,
-      insideCampusBounds: minDistance <= 2500,
+      // Supports both on-campus and off-campus student residences across Dutse (within any marked zone or <= 15 km)
+      insideCampusBounds: matchedInsideExplicitZone || minDistance <= 15_000,
     };
   }
 
@@ -445,6 +508,7 @@ export class PlacesService {
     updatedAt: Date;
     _count?: { places: number };
   }) {
+    const polygon = this.parsePolygon(zone.polygonJson);
     return {
       id: zone.id,
       code: zone.code,
@@ -452,7 +516,8 @@ export class PlacesService {
       centerLat: Number(zone.centerLat),
       centerLng: Number(zone.centerLng),
       radiusMeters: zone.radiusMeters,
-      polygon: this.parsePolygon(zone.polygonJson),
+      polygon,
+      shapeType: polygon ? 'POLYGON' : 'CIRCLE',
       isActive: zone.isActive,
       placesCount: zone._count?.places,
       updatedAt: zone.updatedAt,

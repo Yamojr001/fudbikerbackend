@@ -16,6 +16,7 @@ import {
   MaxLength,
   Min,
   MinLength,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -50,15 +51,16 @@ export class CreateCampusZoneDto {
   @IsOptional()
   @IsInt()
   @Min(20)
-  @Max(5000)
+  @Max(15000)
   radiusMeters?: number;
 
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
   @IsArray()
   @ArrayMinSize(3)
   @ValidateNested({ each: true })
   @Type(() => LatLngPointDto)
-  polygon?: LatLngPointDto[];
+  polygon?: LatLngPointDto[] | null;
 }
 
 export class UpdateCampusZoneDto {
@@ -81,15 +83,16 @@ export class UpdateCampusZoneDto {
   @IsOptional()
   @IsInt()
   @Min(20)
-  @Max(5000)
+  @Max(15000)
   radiusMeters?: number;
 
   @IsOptional()
+  @ValidateIf((_, value) => value !== null && value !== undefined)
   @IsArray()
   @ArrayMinSize(3)
   @ValidateNested({ each: true })
   @Type(() => LatLngPointDto)
-  polygon?: LatLngPointDto[];
+  polygon?: LatLngPointDto[] | null;
 
   @IsOptional()
   @IsBoolean()

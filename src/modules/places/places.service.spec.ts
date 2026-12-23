@@ -107,4 +107,58 @@ describe('PlacesService', () => {
     expect(nearest.distanceMeters).toBeLessThan(10);
     expect(nearest.insideCampusBounds).toBe(true);
   });
+
+  it('matches an off-campus student inside an admin-drawn polygon zone even without pins inside it', async () => {
+    const now = new Date();
+    prisma.campusZone.findMany.mockResolvedValueOnce([
+      {
+        id: 'z_gate3',
+        code: 'GATE_3',
+        name: 'Gate 3',
+        centerLat: new Prisma.Decimal('11.7042000'),
+        centerLng: new Prisma.Decimal('9.3646000'),
+        radiusMeters: 200,
+        polygonJson: null,
+        isActive: true,
+        updatedAt: now,
+      },
+      {
+        id: 'z_yalwawa',
+        code: 'YALWAWA_OFFCAMPUS',
+        name: 'Yalwawa Off-Campus Lodges',
+        centerLat: new Prisma.Decimal('11.7350000'),
+        centerLng: new Prisma.Decimal('9.3450000'),
+        radiusMeters: 800,
+        polygonJson: [
+          { lat: 11.730, lng: 9.340 },
+          { lat: 11.730, lng: 9.350 },
+          { lat: 11.740, lng: 9.350 },
+          { lat: 11.740, lng: 9.340 },
+        ],
+        isActive: true,
+        updatedAt: now,
+      },
+    ]);
+
+    prisma.campusPlace.findMany.mockResolvedValueOnce([
+      {
+        id: 'p_gate3',
+        zoneId: 'z_gate3',
+        name: 'Gate 3',
+        category: 'GATE',
+        aliasesJson: [],
+        lat: new Prisma.Decimal('11.7042000'),
+        lng: new Prisma.Decimal('9.3646000'),
+        isQuickPick: true,
+        isActive: true,
+        updatedAt: now,
+        zone: { id: 'z_gate3', code: 'GATE_3', name: 'Gate 3' },
+      },
+    ]);
+
+    const nearest = await service.findNearestCampusPlace(11.735, 9.345);
+    expect(nearest.zone?.code).toBe('YALWAWA_OFFCAMPUS');
+    expect(nearest.zone?.shapeType).toBe('POLYGON');
+    expect(nearest.insideCampusBounds).toBe(true);
+  });
 });

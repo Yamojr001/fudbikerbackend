@@ -300,8 +300,9 @@ export class MotionTelemetryService {
   }
 
   getNearbyAnonymizedBikes(lat: number, lng: number) {
+    // 15 km radius allows off-campus students in Dutse to view available FUD campus bikers
     const bikes = this.dispatchStore.findNearestAvailableBikers(lat, lng, {
-      maxDistanceMeters: 4000,
+      maxDistanceMeters: 15_000,
       limit: 25,
     });
 
@@ -322,7 +323,15 @@ export class MotionTelemetryService {
     const [zones, recentTrips] = await Promise.all([
       this.prisma.campusZone.findMany({
         where: { isActive: true },
-        select: { id: true, code: true, name: true, centerLat: true, centerLng: true },
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          centerLat: true,
+          centerLng: true,
+          radiusMeters: true,
+          polygonJson: true,
+        },
       }),
       this.prisma.trip.groupBy({
         by: ['originZoneId'],
@@ -336,12 +345,24 @@ export class MotionTelemetryService {
     return zones.map((zone) => {
       const ridesLastHour = countMap.get(zone.id) ?? 0;
       const demandLevel = ridesLastHour >= 12 ? 'HIGH' : ridesLastHour >= 5 ? 'BUSY' : 'NORMAL';
+      const polygon = Array.isArray(zone.polygonJson)
+        ? zone.polygonJson.filter(
+            (pt): pt is { lat: number; lng: number } =>
+              typeof pt === 'object' &&
+              pt !== null &&
+              typeof (pt as { lat?: unknown }).lat === 'number' &&
+              typeof (pt as { lng?: unknown }).lng === 'number',
+          )
+        : null;
+
       return {
         zoneId: zone.id,
         code: zone.code,
         name: zone.name,
         lat: Number(zone.centerLat),
         lng: Number(zone.centerLng),
+        radiusMeters: zone.radiusMeters,
+        polygon: polygon && polygon.length >= 3 ? polygon : null,
         ridesLastHour,
         demandLevel,
       };

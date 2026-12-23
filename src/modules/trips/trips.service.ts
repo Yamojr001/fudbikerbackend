@@ -108,10 +108,15 @@ export class TripsService implements OnModuleDestroy {
       dropoffLabel = dropoffLabel || destZone.name;
       dropoffLat = dropoffLat ?? Number(destZone.centerLat);
       dropoffLng = dropoffLng ?? Number(destZone.centerLng);
+    } else if (dropoffLat !== undefined && dropoffLng !== undefined) {
+      // Allows custom off-campus or on-campus map drop-off pins to resolve to their containing zone
+      const nearestDest = await this.placesService.findNearestCampusPlace(dropoffLat, dropoffLng);
+      destinationZoneId = nearestDest.zone?.id ?? nearestDest.place.zoneId;
+      dropoffLabel = dropoffLabel || nearestDest.zone?.name || nearestDest.place.name;
     }
 
     if (!originZoneId || !destinationZoneId || dropoffLat === undefined || dropoffLng === undefined) {
-      throw new BadRequestException('Destination campus place or zone is required');
+      throw new BadRequestException('Destination place, zone, or drop-off pin coordinates are required');
     }
 
     const quote = await this.placesService.getFareQuote({

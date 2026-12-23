@@ -90,7 +90,8 @@ export class DispatchStoreService {
     pickupLng: number,
     options?: { excludeBikerIds?: Set<string>; maxDistanceMeters?: number; limit?: number },
   ): Array<OnlineBikerPresence & { distanceMeters: number }> {
-    const maxDist = options?.maxDistanceMeters ?? 5000;
+    // 20 km radius covers FUD campus AND surrounding Dutse off-campus student residences
+    const maxDist = options?.maxDistanceMeters ?? 20_000;
     const limit = options?.limit ?? 5;
     const excluded = options?.excludeBikerIds ?? new Set<string>();
 
