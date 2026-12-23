@@ -97,6 +97,16 @@ export class PlacesController {
     return this.placesService.updateZone(actor.id, zoneId, dto, ip);
   }
 
+  @Roles(UserRole.SUPER_ADMIN)
+  @Delete('admin/zones/:zoneId')
+  deleteZone(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('zoneId') zoneId: string,
+    @Ip() ip: string,
+  ) {
+    return this.placesService.deleteZone(actor.id, zoneId, ip);
+  }
+
   @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
   @Get('admin/places')
   listAdminPlaces(@Query('q') q?: string) {

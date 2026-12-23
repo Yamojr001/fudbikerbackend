@@ -124,6 +124,77 @@ export class PlacesService {
     return this.serializeZone(updated);
   }
 
+  async deleteZone(actorUserId: string, zoneId: string, ipAddress?: string) {
+    const existing = await this.prisma.campusZone.findUnique({
+      where: { id: zoneId },
+      include: { places: { select: { id: true } } },
+    });
+    if (!existing) throw new NotFoundException('Campus zone not found');
+
+    const placeIds = existing.places.map((p) => p.id);
+    const referencedTripsCount = await this.prisma.trip.count({
+      where: {
+        OR: [
+          { originZoneId: zoneId },
+          { destinationZoneId: zoneId },
+          ...(placeIds.length > 0
+            ? [{ originPlaceId: { in: placeIds } }, { destinationPlaceId: { in: placeIds } }]
+            : []),
+        ],
+      },
+    });
+
+    if (referencedTripsCount > 0) {
+      await this.prisma.$transaction([
+        this.prisma.campusZone.update({
+          where: { id: zoneId },
+          data: { isActive: false },
+        }),
+        this.prisma.campusPlace.updateMany({
+          where: { zoneId },
+          data: { isActive: false },
+        }),
+      ]);
+
+      await this.auditLog.record({
+        actorUserId,
+        action: 'CAMPUS_ZONE_ARCHIVED',
+        reason: `Archived zone ${existing.code} (${existing.name}) because ${referencedTripsCount} historical trip(s) reference it`,
+        ipAddress,
+      });
+
+      return {
+        id: zoneId,
+        deleted: false,
+        archived: true,
+        isActive: false,
+        mode: 'ARCHIVED' as const,
+      };
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.zoneFare.deleteMany({
+        where: { OR: [{ originZoneId: zoneId }, { destinationZoneId: zoneId }] },
+      }),
+      this.prisma.campusPlace.deleteMany({ where: { zoneId } }),
+      this.prisma.campusZone.delete({ where: { id: zoneId } }),
+    ]);
+
+    await this.auditLog.record({
+      actorUserId,
+      action: 'CAMPUS_ZONE_DELETED',
+      reason: `Deleted zone ${existing.code} (${existing.name}) and ${placeIds.length} child place(s)`,
+      ipAddress,
+    });
+
+    return {
+      id: zoneId,
+      deleted: true,
+      archived: false,
+      mode: 'DELETED' as const,
+    };
+  }
+
   async listPlaces(options?: { q?: string; quickOnly?: boolean; includeInactive?: boolean }) {
     const places = await this.prisma.campusPlace.findMany({
       where: {
@@ -235,19 +306,36 @@ export class PlacesService {
     const existing = await this.prisma.campusPlace.findUnique({ where: { id: placeId } });
     if (!existing) throw new NotFoundException('Campus place not found');
 
-    await this.prisma.campusPlace.update({
-      where: { id: placeId },
-      data: { isActive: false },
+    const referencedTripsCount = await this.prisma.trip.count({
+      where: { OR: [{ originPlaceId: placeId }, { destinationPlaceId: placeId }] },
     });
+
+    if (referencedTripsCount > 0) {
+      await this.prisma.campusPlace.update({
+        where: { id: placeId },
+        data: { isActive: false },
+      });
+
+      await this.auditLog.record({
+        actorUserId,
+        action: 'CAMPUS_PLACE_DISABLED',
+        reason: `Archived place "${existing.name}" (${referencedTripsCount} trip(s) reference it)`,
+        ipAddress,
+      });
+
+      return { id: placeId, deleted: false, isActive: false, mode: 'ARCHIVED' as const };
+    }
+
+    await this.prisma.campusPlace.delete({ where: { id: placeId } });
 
     await this.auditLog.record({
       actorUserId,
-      action: 'CAMPUS_PLACE_DISABLED',
-      reason: `Disabled place "${existing.name}"`,
+      action: 'CAMPUS_PLACE_DELETED',
+      reason: `Deleted place "${existing.name}"`,
       ipAddress,
     });
 
-    return { id: placeId, isActive: false };
+    return { id: placeId, deleted: true, isActive: false, mode: 'DELETED' as const };
   }
 
   async findNearestCampusPlace(lat: number, lng: number) {

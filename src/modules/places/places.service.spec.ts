@@ -6,16 +6,29 @@ import { FLAT_APP_FEE_KOBO, PlacesService } from './places.service';
 describe('PlacesService', () => {
   let service: PlacesService;
   let prisma: {
-    campusZone: { findMany: jest.Mock };
-    campusPlace: { findMany: jest.Mock };
-    zoneFare: { findUnique: jest.Mock };
+    campusZone: { findMany: jest.Mock; findUnique: jest.Mock; delete: jest.Mock; update: jest.Mock };
+    campusPlace: { findMany: jest.Mock; deleteMany: jest.Mock; updateMany: jest.Mock };
+    zoneFare: { findUnique: jest.Mock; deleteMany: jest.Mock };
+    trip: { count: jest.Mock };
+    $transaction: jest.Mock;
   };
 
   beforeEach(() => {
     prisma = {
-      campusZone: { findMany: jest.fn() },
-      campusPlace: { findMany: jest.fn() },
-      zoneFare: { findUnique: jest.fn() },
+      campusZone: {
+        findMany: jest.fn(),
+        findUnique: jest.fn(),
+        delete: jest.fn(),
+        update: jest.fn(),
+      },
+      campusPlace: {
+        findMany: jest.fn(),
+        deleteMany: jest.fn(),
+        updateMany: jest.fn(),
+      },
+      zoneFare: { findUnique: jest.fn(), deleteMany: jest.fn() },
+      trip: { count: jest.fn() },
+      $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
     };
     const auditLog = { record: jest.fn() } as unknown as AuditLogService;
     service = new PlacesService(prisma as unknown as PrismaService, auditLog);
@@ -160,5 +173,36 @@ describe('PlacesService', () => {
     expect(nearest.zone?.code).toBe('YALWAWA_OFFCAMPUS');
     expect(nearest.zone?.shapeType).toBe('POLYGON');
     expect(nearest.insideCampusBounds).toBe(true);
+  });
+
+  it('hard-deletes an unused area zone and archives one referenced by historical trips', async () => {
+    prisma.campusZone.findUnique.mockResolvedValueOnce({
+      id: 'z_tmp',
+      code: 'TMP_AREA',
+      name: 'Temp Area',
+      places: [{ id: 'p_tmp' }],
+    });
+    prisma.trip.count.mockResolvedValueOnce(0);
+    prisma.zoneFare.deleteMany.mockResolvedValueOnce({ count: 2 });
+    prisma.campusPlace.deleteMany.mockResolvedValueOnce({ count: 1 });
+    prisma.campusZone.delete.mockResolvedValueOnce({ id: 'z_tmp' });
+
+    const delRes = await service.deleteZone('admin_1', 'z_tmp');
+    expect(delRes.deleted).toBe(true);
+    expect(delRes.mode).toBe('DELETED');
+
+    prisma.campusZone.findUnique.mockResolvedValueOnce({
+      id: 'z_used',
+      code: 'GATE_3',
+      name: 'Gate 3',
+      places: [],
+    });
+    prisma.trip.count.mockResolvedValueOnce(5);
+    prisma.campusZone.update.mockResolvedValueOnce({ id: 'z_used', isActive: false });
+    prisma.campusPlace.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const archRes = await service.deleteZone('admin_1', 'z_used');
+    expect(archRes.deleted).toBe(false);
+    expect(archRes.mode).toBe('ARCHIVED');
   });
 });
