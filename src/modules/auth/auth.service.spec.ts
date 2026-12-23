@@ -71,8 +71,9 @@ describe('AuthService', () => {
     );
   });
 
-  it('enforces 3 OTP requests per 10 minutes per email or device', async () => {
-    prisma.emailOtp.count.mockResolvedValueOnce(3).mockResolvedValueOnce(0);
+  it('enforces 5 OTP requests per 10 minutes per email or device', async () => {
+    prisma.emailOtp.findFirst.mockResolvedValueOnce(null);
+    prisma.emailOtp.count.mockResolvedValueOnce(5).mockResolvedValueOnce(0);
 
     await expect(
       service.requestEmailOtp({ email: 'yusuf@fud.edu.ng', deviceId: 'dev-1' }),
@@ -80,12 +81,37 @@ describe('AuthService', () => {
     expect(emailService.sendOtpEmail).not.toHaveBeenCalled();
   });
 
+  it('blocks OTP resend within 60 seconds and allows resend after 1 minute', async () => {
+    // 25 seconds ago -> must wait
+    prisma.emailOtp.findFirst.mockResolvedValueOnce({
+      createdAt: new Date(Date.now() - 25_000),
+    });
+
+    await expect(
+      service.requestEmailOtp({ email: 'yusuf@fud.edu.ng', deviceId: 'dev-1' }),
+    ).rejects.toThrow(/Please wait \d+s before requesting another OTP/);
+    expect(emailService.sendOtpEmail).not.toHaveBeenCalled();
+
+    // 65 seconds ago -> allowed
+    prisma.emailOtp.findFirst.mockResolvedValueOnce({
+      createdAt: new Date(Date.now() - 65_000),
+    });
+    prisma.emailOtp.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
+    prisma.emailOtp.create.mockResolvedValueOnce({ id: BigInt(2) });
+
+    const res = await service.requestEmailOtp({ email: 'yusuf@fud.edu.ng', deviceId: 'dev-1' });
+    expect(res.resendAfterSeconds).toBe(60);
+    expect(emailService.sendOtpEmail).toHaveBeenCalledTimes(1);
+  });
+
   it('creates OTP and sends email when under rate limit', async () => {
+    prisma.emailOtp.findFirst.mockResolvedValueOnce(null);
     prisma.emailOtp.count.mockResolvedValueOnce(1).mockResolvedValueOnce(1);
     prisma.emailOtp.create.mockResolvedValueOnce({ id: BigInt(1) });
 
     const res = await service.requestEmailOtp({ email: 'Yusuf@FUD.edu.ng', deviceId: 'dev-1' });
     expect(res.expiresInSeconds).toBe(600);
+    expect(res.resendAfterSeconds).toBe(60);
     expect(emailService.sendOtpEmail).toHaveBeenCalledWith(
       'yusuf@fud.edu.ng',
       expect.stringMatching(/^\d{6}$/),

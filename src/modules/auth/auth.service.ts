@@ -26,7 +26,8 @@ import { EmailService } from './email.service';
 import { GoogleTokenVerifier } from './google-token.verifier';
 
 const OTP_WINDOW_MINUTES = 10;
-const OTP_MAX_REQUESTS_PER_WINDOW = 3;
+const OTP_MAX_REQUESTS_PER_WINDOW = 5;
+const OTP_RESEND_COOLDOWN_SECONDS = 60;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
 const PIN_MAX_FAILED_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;
@@ -58,12 +59,31 @@ export class AuthService {
     private readonly googleTokenVerifier: GoogleTokenVerifier,
   ) {}
 
-  async requestEmailOtp(dto: RequestEmailOtpDto): Promise<{ message: string; expiresInSeconds: number }> {
+  async requestEmailOtp(
+    dto: RequestEmailOtpDto,
+  ): Promise<{ message: string; expiresInSeconds: number; resendAfterSeconds: number }> {
     const email = dto.email.trim().toLowerCase();
     const deviceId = dto.deviceId.trim();
     const windowStart = new Date(Date.now() - OTP_WINDOW_MINUTES * 60 * 1000);
 
-    // Enforce rate limit: max 3 OTP requests per 10 min per email AND per device
+    // Enforce 1-minute resend cooldown per email address
+    const latestForEmail = await this.prisma.emailOtp.findFirst({
+      where: { email },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    });
+    if (latestForEmail) {
+      const elapsedSeconds = Math.floor((Date.now() - latestForEmail.createdAt.getTime()) / 1000);
+      const remainingSeconds = OTP_RESEND_COOLDOWN_SECONDS - elapsedSeconds;
+      if (remainingSeconds > 0) {
+        throw new HttpException(
+          `Please wait ${remainingSeconds}s before requesting another OTP.`,
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    }
+
+    // Enforce rate limit: max 5 OTP requests per 10 min per email AND per device
     const [emailCount, deviceCount] = await Promise.all([
       this.prisma.emailOtp.count({
         where: { email, createdAt: { gte: windowStart } },
@@ -98,6 +118,7 @@ export class AuthService {
     return {
       message: 'Verification code sent to your email address.',
       expiresInSeconds: OTP_WINDOW_MINUTES * 60,
+      resendAfterSeconds: OTP_RESEND_COOLDOWN_SECONDS,
     };
   }
 

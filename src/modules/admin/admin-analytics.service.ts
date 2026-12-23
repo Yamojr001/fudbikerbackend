@@ -40,6 +40,7 @@ export class AdminAnalyticsService {
       verifiedBikersTotal,
       openIncidentsCount,
       verificationQueue,
+      presenceSummary,
     ] = await Promise.all([
       this.prisma.trip.findMany({
         where: { createdAt: { gte: startOfToday }, status: TripStatus.COMPLETED },
@@ -66,6 +67,7 @@ export class AdminAnalyticsService {
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
+      this.resolveActiveUsersPresence(),
     ]);
 
     const ridesToday = todayTrips.length;
@@ -95,7 +97,8 @@ export class AdminAnalyticsService {
         ridesToday,
         ridesYesterday: yesterdayCount,
         activeBikersCount: this.dispatchStore.listOnlineBikers().length,
-        activeUsersCount: this.dispatchStore.listAnonymizedActiveUsers().length,
+        activeUsersCount: presenceSummary.activeUsersCount,
+        anonymousUsersCount: presenceSummary.anonymousUsers.length,
         verifiedBikersTotal,
         appFeeTodayKobo: ridesToday * Number(APP_FEE_KOBO),
         openIncidentsCount,
@@ -161,10 +164,112 @@ export class AdminAnalyticsService {
     };
   }
 
+  /**
+   * Resolves live active mobile users (students + logged-in bikers not currently online as dispatch pins)
+   * by merging in-memory presence with recent database telemetry & active sessions (60 min window)
+   * so Security's live view survives server restarts and stationary devices.
+   * Returned dots strictly strip all PII (no userId, name, email, or phone).
+   */
+  private async resolveActiveUsersPresence() {
+    const ACTIVE_WINDOW_MS = 60 * 60 * 1000; // 60 minutes
+    const cutoff = new Date(Date.now() - ACTIVE_WINDOW_MS);
+
+    const onlineBikerIds = new Set(this.dispatchStore.listOnlineBikers().map((b) => b.bikerId));
+    const connectedUserIds = this.dispatchStore.listConnectedUserIds();
+
+    const dotByUserId = new Map<
+      string,
+      {
+        lat: number;
+        lng: number;
+        accuracyMeters: number;
+        motionState: string;
+        onTrip: boolean;
+        lastSeenAt: Date;
+      }
+    >();
+
+    for (const [userId, dot] of this.dispatchStore.listActiveUserEntries(ACTIVE_WINDOW_MS)) {
+      if (onlineBikerIds.has(userId)) continue;
+      dotByUserId.set(userId, dot);
+    }
+
+    const [recentTelemetry, recentSessions] = await Promise.all([
+      this.prisma.motionTelemetryLog.findMany({
+        where: {
+          role: { in: [UserRole.STUDENT, UserRole.BIKER] },
+          OR: [
+            { recordedAt: { gte: cutoff } },
+            ...(connectedUserIds.length > 0 ? [{ userId: { in: connectedUserIds } }] : []),
+          ],
+        },
+        orderBy: { recordedAt: 'desc' },
+        take: 300,
+        select: {
+          userId: true,
+          lat: true,
+          lng: true,
+          accuracyMeters: true,
+          motionState: true,
+          tripId: true,
+          recordedAt: true,
+        },
+      }),
+      this.prisma.refreshToken.findMany({
+        where: {
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+          createdAt: { gte: cutoff },
+          user: { role: { in: [UserRole.STUDENT, UserRole.BIKER] } },
+        },
+        distinct: ['userId'],
+        select: { userId: true },
+      }),
+    ]);
+
+    for (const row of recentTelemetry) {
+      if (onlineBikerIds.has(row.userId)) continue;
+      const existing = dotByUserId.get(row.userId);
+      if (existing && existing.lastSeenAt.getTime() >= row.recordedAt.getTime()) {
+        continue;
+      }
+      dotByUserId.set(row.userId, {
+        lat: Number(row.lat),
+        lng: Number(row.lng),
+        accuracyMeters: Number(row.accuracyMeters),
+        motionState: row.motionState,
+        onTrip: row.tripId !== null,
+        lastSeenAt: row.recordedAt,
+      });
+    }
+
+    // Active non-admin mobile user count = union of live dots, recent sessions, online bikers, and live mobile sockets
+    const activeUserIdSet = new Set<string>([
+      ...dotByUserId.keys(),
+      ...recentSessions.map((s) => s.userId),
+      ...onlineBikerIds,
+    ]);
+
+    // Strictly strip every userId and identifier before returning
+    const anonymousUsers = Array.from(dotByUserId.values()).map((u) => ({
+      lat: u.lat,
+      lng: u.lng,
+      accuracyMeters: u.accuracyMeters,
+      motionState: u.motionState,
+      onTrip: u.onTrip,
+      lastSeenAt: u.lastSeenAt,
+    }));
+
+    return {
+      activeUsersCount: activeUserIdSet.size,
+      anonymousUsers,
+    };
+  }
+
   async getLiveMapSnapshot() {
-    const [onlineBikers, anonymousUsers, demandHeatmap] = await Promise.all([
+    const [onlineBikers, presence, demandHeatmap] = await Promise.all([
       Promise.resolve(this.dispatchStore.listOnlineBikers()),
-      Promise.resolve(this.dispatchStore.listAnonymizedActiveUsers()),
+      this.resolveActiveUsersPresence(),
       this.motionTelemetry.getCampusDemandHeatmap(),
     ]);
 
@@ -184,15 +289,9 @@ export class AdminAnalyticsService {
         lastSeenAt: b.lastSeenAt,
       })),
       // Strictly anonymous dots only: zero name, email, phone, or userId
-      anonymousUsersCount: anonymousUsers.length,
-      anonymousUsers: anonymousUsers.map((u) => ({
-        lat: u.lat,
-        lng: u.lng,
-        accuracyMeters: u.accuracyMeters,
-        motionState: u.motionState,
-        onTrip: u.onTrip,
-        lastSeenAt: u.lastSeenAt,
-      })),
+      activeUsersCount: presence.activeUsersCount,
+      anonymousUsersCount: presence.anonymousUsers.length,
+      anonymousUsers: presence.anonymousUsers,
       demandHeatmap,
     };
   }

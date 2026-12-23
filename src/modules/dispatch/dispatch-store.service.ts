@@ -30,7 +30,7 @@ export interface AnonymousUserDot {
   lastSeenAt: Date;
 }
 
-const DEFAULT_ACTIVE_USER_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_ACTIVE_USER_TTL_MS = 30 * 60 * 1000;
 
 @Injectable()
 export class DispatchStoreService {
@@ -55,6 +55,10 @@ export class DispatchStoreService {
 
   getSocketIds(userId: string): string[] {
     return Array.from(this.userSockets.get(userId) ?? []);
+  }
+
+  listConnectedUserIds(): string[] {
+    return Array.from(this.userSockets.keys());
   }
 
   setBikerOnline(presence: OnlineBikerPresence): void {
@@ -137,26 +141,37 @@ export class DispatchStoreService {
   }
 
   /**
-   * Returns active user dots stripped of every identifier (no userId, name, email, or phone).
+   * Internal helper returning keyed active user presence entries for server-side
+   * deduplication against recent telemetry logs. Never expose keys in API payloads.
    */
-  listAnonymizedActiveUsers(maxAgeMs = DEFAULT_ACTIVE_USER_TTL_MS): AnonymousUserDot[] {
+  listActiveUserEntries(maxAgeMs = DEFAULT_ACTIVE_USER_TTL_MS): Array<[string, AnonymousUserDot]> {
     const cutoff = Date.now() - maxAgeMs;
-    const dots: AnonymousUserDot[] = [];
+    const entries: Array<[string, AnonymousUserDot]> = [];
     for (const [userId, presence] of this.activeUsers.entries()) {
       if (presence.lastSeenAt.getTime() < cutoff) {
         this.activeUsers.delete(userId);
         continue;
       }
-      dots.push({
-        lat: presence.lat,
-        lng: presence.lng,
-        accuracyMeters: presence.accuracyMeters,
-        motionState: presence.motionState,
-        onTrip: presence.onTrip,
-        lastSeenAt: presence.lastSeenAt,
-      });
+      entries.push([
+        userId,
+        {
+          lat: presence.lat,
+          lng: presence.lng,
+          accuracyMeters: presence.accuracyMeters,
+          motionState: presence.motionState,
+          onTrip: presence.onTrip,
+          lastSeenAt: presence.lastSeenAt,
+        },
+      ]);
     }
-    return dots;
+    return entries;
+  }
+
+  /**
+   * Returns active user dots stripped of every identifier (no userId, name, email, or phone).
+   */
+  listAnonymizedActiveUsers(maxAgeMs = DEFAULT_ACTIVE_USER_TTL_MS): AnonymousUserDot[] {
+    return this.listActiveUserEntries(maxAgeMs).map(([, dot]) => dot);
   }
 
   findNearestAvailableBikers(

@@ -260,8 +260,11 @@ export class MotionTelemetryService {
       latest.motionState ??
       ((latest.speedMps ?? 0) >= 0.7 ? MotionState.MOVING : MotionState.STATIONARY);
 
-    // Keep live anonymous presence dot fresh for active students (even on deduplicated stationary pings)
-    if (user.role === UserRole.STUDENT && latest.accuracyMeters <= 5000) {
+    // Keep live anonymous presence dot fresh for active mobile users (students & logged-in bikers)
+    if (
+      (user.role === UserRole.STUDENT || user.role === UserRole.BIKER) &&
+      latest.accuracyMeters <= 5000
+    ) {
       this.dispatchStore.upsertActiveUserLocation(user.id, {
         lat: latest.lat,
         lng: latest.lng,
@@ -270,7 +273,7 @@ export class MotionTelemetryService {
           rowsToCreate.length > 0
             ? rowsToCreate[rowsToCreate.length - 1].motionState
             : latestInferredMotionState,
-        onTrip: studentOnActiveTrip,
+        onTrip: studentOnActiveTrip || activeTripMeta !== null,
       });
     }
 

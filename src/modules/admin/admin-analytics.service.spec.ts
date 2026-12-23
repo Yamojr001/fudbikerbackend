@@ -22,6 +22,12 @@ describe('AdminAnalyticsService', () => {
     campusZone: {
       findMany: jest.Mock;
     };
+    motionTelemetryLog: {
+      findMany: jest.Mock;
+    };
+    refreshToken: {
+      findMany: jest.Mock;
+    };
     trip: {
       count: jest.Mock;
       findMany: jest.Mock;
@@ -43,6 +49,12 @@ describe('AdminAnalyticsService', () => {
           { id: 'z1', code: 'GATE', name: 'Main Gate' },
           { id: 'z2', code: 'FOC', name: 'Faculty of Computing' },
         ]),
+      },
+      motionTelemetryLog: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      refreshToken: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       trip: {
         count: jest.fn().mockResolvedValue(1),
@@ -70,6 +82,7 @@ describe('AdminAnalyticsService', () => {
 
     const snapshot = await service.getLiveMapSnapshot();
 
+    expect(snapshot.activeUsersCount).toBe(1);
     expect(snapshot.anonymousUsersCount).toBe(1);
     expect(snapshot.anonymousUsers).toHaveLength(1);
     const dot = snapshot.anonymousUsers[0] as Record<string, unknown>;
@@ -87,6 +100,33 @@ describe('AdminAnalyticsService', () => {
       'onTrip',
     ]);
     expect(JSON.stringify(snapshot.anonymousUsers)).not.toContain('student_private_id');
+  });
+
+  it('hydrates recent DB telemetry & active mobile sessions after server restart with zero PII', async () => {
+    const recentAt = new Date(Date.now() - 3 * 60 * 1000);
+    prisma.motionTelemetryLog.findMany.mockResolvedValueOnce([
+      {
+        userId: 'stu_rehydrated_1',
+        lat: '11.7070000',
+        lng: '9.3670000',
+        accuracyMeters: '5.00',
+        motionState: MotionState.STATIONARY,
+        tripId: null,
+        recordedAt: recentAt,
+      },
+    ]);
+    prisma.refreshToken.findMany.mockResolvedValueOnce([
+      { userId: 'stu_rehydrated_1' },
+      { userId: 'biker_logged_in_2' },
+      { userId: 'biker_logged_in_3' },
+    ]);
+
+    const snapshot = await service.getLiveMapSnapshot();
+
+    expect(snapshot.activeUsersCount).toBe(3);
+    expect(snapshot.anonymousUsersCount).toBe(1);
+    expect(snapshot.anonymousUsers[0].lat).toBeCloseTo(11.707, 4);
+    expect(JSON.stringify(snapshot.anonymousUsers)).not.toContain('stu_rehydrated_1');
   });
 
   it('allows Security to inspect any trip and records an append-only audit log entry', async () => {
