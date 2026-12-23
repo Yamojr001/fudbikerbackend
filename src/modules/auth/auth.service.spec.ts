@@ -142,6 +142,32 @@ describe('AuthService', () => {
     expect(result.user.role).toBe(UserRole.STUDENT);
   });
 
+  it('issues a 2-hour refresh token for staff and a long-lived one for mobile users', async () => {
+    prisma.refreshToken.create.mockResolvedValue({ id: 'rt' });
+    const baseUser = {
+      id: 'u1',
+      email: 'x@fud.edu.ng',
+      fullName: null,
+      phone: null,
+      status: UserStatus.ACTIVE,
+      pinHash: null,
+      googleSub: 's-existing',
+    };
+
+    prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, role: UserRole.SECURITY });
+    googleVerifier.verify.mockResolvedValueOnce({ sub: 's1', email: 'x@fud.edu.ng', fullName: 'X' });
+    await service.signInWithGoogle({ idToken: 'valid-google-id-token-string' });
+    const staffExpiry = prisma.refreshToken.create.mock.calls[0][0].data.expiresAt as Date;
+    expect(staffExpiry.getTime() - Date.now()).toBeLessThanOrEqual(2 * 60 * 60 * 1000);
+    expect(staffExpiry.getTime() - Date.now()).toBeGreaterThan(2 * 60 * 60 * 1000 - 60_000);
+
+    prisma.user.findUnique.mockResolvedValueOnce({ ...baseUser, role: UserRole.STUDENT });
+    googleVerifier.verify.mockResolvedValueOnce({ sub: 's2', email: 'x@fud.edu.ng', fullName: 'X' });
+    await service.signInWithGoogle({ idToken: 'valid-google-id-token-string' });
+    const studentExpiry = prisma.refreshToken.create.mock.calls[1][0].data.expiresAt as Date;
+    expect(studentExpiry.getTime() - Date.now()).toBeGreaterThan(24 * 60 * 60 * 1000);
+  });
+
   it('blocks suspended user immediately on Google sign-in', async () => {
     googleVerifier.verify.mockResolvedValueOnce({
       sub: 'google-sub-biker',

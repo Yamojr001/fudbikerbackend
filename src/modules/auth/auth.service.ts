@@ -31,6 +31,8 @@ const OTP_RESEND_COOLDOWN_SECONDS = 60;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
 const PIN_MAX_FAILED_ATTEMPTS = 5;
 const PIN_LOCK_MINUTES = 15;
+/** Staff consoles (Security / Super Admin) keep a short 2-hour sliding refresh window. */
+const STAFF_REFRESH_TTL_HOURS = 2;
 
 export interface AuthTokenResponse {
   accessToken: string;
@@ -410,7 +412,11 @@ export class AuthService {
     const rawRefreshToken = crypto.randomBytes(48).toString('base64url');
     const tokenHash = this.hashSecret(rawRefreshToken);
     const familyId = existingFamilyId ?? crypto.randomUUID();
-    const expiresAt = new Date(Date.now() + refreshTtlDays * 24 * 60 * 60 * 1000);
+    const isStaff = user.role === UserRole.SECURITY || user.role === UserRole.SUPER_ADMIN;
+    const refreshTtlMs = isStaff
+      ? STAFF_REFRESH_TTL_HOURS * 60 * 60 * 1000
+      : refreshTtlDays * 24 * 60 * 60 * 1000;
+    const expiresAt = new Date(Date.now() + refreshTtlMs);
 
     const [, bikerProfile, studentProfile] = await Promise.all([
       this.prisma.refreshToken.create({
