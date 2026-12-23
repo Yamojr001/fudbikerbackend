@@ -17,9 +17,25 @@ export interface OnlineBikerPresence {
   lastSeenAt: Date;
 }
 
+/**
+ * Privacy-preserving live presence for active app users (students).
+ * Intentionally stores ZERO PII (no name, email, phone, or profile data).
+ */
+export interface AnonymousUserDot {
+  lat: number;
+  lng: number;
+  accuracyMeters: number;
+  motionState: MotionState;
+  onTrip: boolean;
+  lastSeenAt: Date;
+}
+
+const DEFAULT_ACTIVE_USER_TTL_MS = 10 * 60 * 1000;
+
 @Injectable()
 export class DispatchStoreService {
   private readonly onlineBikers = new Map<string, OnlineBikerPresence>();
+  private readonly activeUsers = new Map<string, AnonymousUserDot>();
   private readonly userSockets = new Map<string, Set<string>>();
 
   registerSocket(userId: string, socketId: string): void {
@@ -83,6 +99,64 @@ export class DispatchStoreService {
 
   listOnlineBikers(): OnlineBikerPresence[] {
     return Array.from(this.onlineBikers.values());
+  }
+
+  upsertActiveUserLocation(
+    userId: string,
+    update: {
+      lat: number;
+      lng: number;
+      accuracyMeters: number;
+      motionState: MotionState;
+      onTrip?: boolean;
+    },
+  ): void {
+    const existing = this.activeUsers.get(userId);
+    this.activeUsers.set(userId, {
+      lat: update.lat,
+      lng: update.lng,
+      accuracyMeters: update.accuracyMeters,
+      motionState: update.motionState,
+      onTrip: update.onTrip ?? existing?.onTrip ?? false,
+      lastSeenAt: new Date(),
+    });
+  }
+
+  setActiveUserOnTrip(userId: string, onTrip: boolean): void {
+    const existing = this.activeUsers.get(userId);
+    if (!existing) return;
+    this.activeUsers.set(userId, {
+      ...existing,
+      onTrip,
+      lastSeenAt: new Date(),
+    });
+  }
+
+  removeActiveUser(userId: string): void {
+    this.activeUsers.delete(userId);
+  }
+
+  /**
+   * Returns active user dots stripped of every identifier (no userId, name, email, or phone).
+   */
+  listAnonymizedActiveUsers(maxAgeMs = DEFAULT_ACTIVE_USER_TTL_MS): AnonymousUserDot[] {
+    const cutoff = Date.now() - maxAgeMs;
+    const dots: AnonymousUserDot[] = [];
+    for (const [userId, presence] of this.activeUsers.entries()) {
+      if (presence.lastSeenAt.getTime() < cutoff) {
+        this.activeUsers.delete(userId);
+        continue;
+      }
+      dots.push({
+        lat: presence.lat,
+        lng: presence.lng,
+        accuracyMeters: presence.accuracyMeters,
+        motionState: presence.motionState,
+        onTrip: presence.onTrip,
+        lastSeenAt: presence.lastSeenAt,
+      });
+    }
+    return dots;
   }
 
   findNearestAvailableBikers(

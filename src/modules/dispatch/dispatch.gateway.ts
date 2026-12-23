@@ -146,6 +146,7 @@ export class DispatchGateway
       this.dispatchStore.unregisterSocket(user.id, client.id);
       if (this.dispatchStore.getSocketIds(user.id).length === 0) {
         this.connectedWalletUsers.delete(user.id);
+        this.dispatchStore.removeActiveUser(user.id);
       }
     }
   }
@@ -329,6 +330,7 @@ export class DispatchGateway
    */
   forceDisconnectUser(userId: string, reason: string): void {
     this.dispatchStore.setBikerOffline(userId);
+    this.dispatchStore.removeActiveUser(userId);
     this.connectedWalletUsers.delete(userId);
     this.emitToUser(userId, 'account:suspended', { reason });
 

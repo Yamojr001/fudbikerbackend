@@ -30,7 +30,7 @@ export class GoOnlineDto {
   @IsOptional()
   @IsNumber()
   @Min(0)
-  @Max(500)
+  @Max(5000)
   accuracyMeters?: number;
 
   @IsOptional()
@@ -51,7 +51,7 @@ export class MotionSampleDto {
 
   @IsNumber()
   @Min(0)
-  @Max(500)
+  @Max(5000)
   accuracyMeters: number;
 
   @IsOptional()
@@ -71,6 +71,12 @@ export class MotionSampleDto {
   @Min(-500)
   @Max(10000)
   altitudeMeters?: number;
+
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100000)
+  distanceDeltaMeters?: number;
 
   @IsOptional()
   @IsEnum(MotionState)

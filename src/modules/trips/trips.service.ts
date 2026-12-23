@@ -7,6 +7,7 @@ import {
   OnModuleDestroy,
 } from '@nestjs/common';
 import {
+  MotionState,
   PaymentMethod,
   Trip,
   TripStatus,
@@ -157,6 +158,14 @@ export class TripsService implements OnModuleDestroy {
         pinCode,
         shareToken,
       },
+    });
+
+    this.dispatchStore.upsertActiveUserLocation(student.id, {
+      lat: dto.pickupLat,
+      lng: dto.pickupLng,
+      accuracyMeters: 15,
+      motionState: MotionState.STATIONARY,
+      onTrip: true,
     });
 
     const offeredBikerIds = this.dispatchOfferToNearestBikers(trip);
@@ -452,6 +461,7 @@ export class TripsService implements OnModuleDestroy {
     });
 
     this.dispatchStore.setBikerActiveTrip(biker.id, null);
+    this.dispatchStore.setActiveUserOnTrip(result.studentId, false);
 
     this.dispatchGateway.emitToUser(result.studentId, 'trip:completed', {
       trip: this.serializeTripForRole(result, UserRole.STUDENT),
@@ -503,6 +513,7 @@ export class TripsService implements OnModuleDestroy {
         reason: updated.cancelReason,
       });
     }
+    this.dispatchStore.setActiveUserOnTrip(trip.studentId, false);
     this.dispatchGateway.emitToUser(trip.studentId, 'trip:cancelled', {
       tripId: updated.id,
       reason: updated.cancelReason,
@@ -697,6 +708,7 @@ export class TripsService implements OnModuleDestroy {
           select: { studentId: true, cancelReason: true },
         });
         if (trip) {
+          this.dispatchStore.setActiveUserOnTrip(trip.studentId, false);
           this.dispatchGateway.emitToUser(trip.studentId, 'trip:no_bikers_available', {
             tripId,
             reason: trip.cancelReason,

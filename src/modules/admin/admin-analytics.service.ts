@@ -1,5 +1,14 @@
-import { Injectable } from '@nestjs/common';
-import { IncidentStatus, TripStatus, UserRole, VerificationStatus } from '@prisma/client';
+import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  IncidentStatus,
+  PaymentMethod,
+  Prisma,
+  TripStatus,
+  UserRole,
+  VerificationStatus,
+} from '@prisma/client';
+import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
+import { AuditLogService } from '../../common/services/audit-log.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DispatchStoreService } from '../dispatch/dispatch-store.service';
 import { MotionTelemetryService } from '../dispatch/motion-telemetry.service';
@@ -11,6 +20,7 @@ export class AdminAnalyticsService {
     private readonly prisma: PrismaService,
     private readonly dispatchStore: DispatchStoreService,
     private readonly motionTelemetry: MotionTelemetryService,
+    private readonly auditLog: AuditLogService,
   ) {}
 
   /**
@@ -85,6 +95,7 @@ export class AdminAnalyticsService {
         ridesToday,
         ridesYesterday: yesterdayCount,
         activeBikersCount: this.dispatchStore.listOnlineBikers().length,
+        activeUsersCount: this.dispatchStore.listAnonymizedActiveUsers().length,
         verifiedBikersTotal,
         appFeeTodayKobo: ridesToday * Number(APP_FEE_KOBO),
         openIncidentsCount,
@@ -129,7 +140,8 @@ export class AdminAnalyticsService {
     const zoneNameById = new Map(zones.map((z) => [z.id, z.name]));
 
     return {
-      privacyNotice: 'Aggregated route and payment summaries only; individual trips require an open incident',
+      privacyNotice:
+        'Aggregated route metrics with audited Security access to inspect any individual trip.',
       byStatus: byStatus.map((row) => ({
         status: row.status,
         count: row._count._all,
@@ -150,8 +162,9 @@ export class AdminAnalyticsService {
   }
 
   async getLiveMapSnapshot() {
-    const [onlineBikers, demandHeatmap] = await Promise.all([
+    const [onlineBikers, anonymousUsers, demandHeatmap] = await Promise.all([
       Promise.resolve(this.dispatchStore.listOnlineBikers()),
+      Promise.resolve(this.dispatchStore.listAnonymizedActiveUsers()),
       this.motionTelemetry.getCampusDemandHeatmap(),
     ]);
 
@@ -170,7 +183,247 @@ export class AdminAnalyticsService {
         onTrip: b.activeTripId !== null,
         lastSeenAt: b.lastSeenAt,
       })),
+      // Strictly anonymous dots only: zero name, email, phone, or userId
+      anonymousUsersCount: anonymousUsers.length,
+      anonymousUsers: anonymousUsers.map((u) => ({
+        lat: u.lat,
+        lng: u.lng,
+        accuracyMeters: u.accuracyMeters,
+        motionState: u.motionState,
+        onTrip: u.onTrip,
+        lastSeenAt: u.lastSeenAt,
+      })),
       demandHeatmap,
+    };
+  }
+
+  /**
+   * Lists individual trips for Security & Super Admin oversight with status,
+   * payment method, and text search filters.
+   */
+  async listTrips(filters?: {
+    status?: TripStatus;
+    paymentMethod?: PaymentMethod;
+    search?: string;
+    limit?: number;
+  }) {
+    const safeLimit = Math.min(Math.max(filters?.limit ?? 50, 1), 150);
+    const trimmedSearch = filters?.search?.trim();
+
+    const where: Prisma.TripWhereInput = {
+      ...(filters?.status ? { status: filters.status } : {}),
+      ...(filters?.paymentMethod ? { paymentMethod: filters.paymentMethod } : {}),
+      ...(trimmedSearch
+        ? {
+            OR: [
+              { id: { contains: trimmedSearch } },
+              { pickupLabel: { contains: trimmedSearch } },
+              { dropoffLabel: { contains: trimmedSearch } },
+              { student: { fullName: { contains: trimmedSearch } } },
+              { student: { email: { contains: trimmedSearch } } },
+              { biker: { fullName: { contains: trimmedSearch } } },
+              { biker: { bikerProfile: { plateNumber: { contains: trimmedSearch } } } },
+            ],
+          }
+        : {}),
+    };
+
+    const [totalCount, trips] = await Promise.all([
+      this.prisma.trip.count({ where }),
+      this.prisma.trip.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+        take: safeLimit,
+        include: {
+          student: {
+            select: {
+              fullName: true,
+              email: true,
+              studentProfile: { select: { faculty: true } },
+            },
+          },
+          biker: {
+            select: {
+              fullName: true,
+              bikerProfile: { select: { plateNumber: true, securityBadgeNo: true } },
+            },
+          },
+          _count: {
+            select: {
+              motionLogs: true,
+              incidents: true,
+            },
+          },
+        },
+      }),
+    ]);
+
+    return {
+      totalCount,
+      trips: trips.map((trip) => ({
+        id: trip.id,
+        status: trip.status,
+        pickupLabel: trip.pickupLabel,
+        dropoffLabel: trip.dropoffLabel,
+        pickupLat: Number(trip.pickupLat),
+        pickupLng: Number(trip.pickupLng),
+        dropoffLat: Number(trip.dropoffLat),
+        dropoffLng: Number(trip.dropoffLng),
+        fareKobo: Number(trip.fareKobo),
+        appFeeKobo: Number(trip.appFeeKobo),
+        paymentMethod: trip.paymentMethod,
+        estMinutes: trip.estMinutes,
+        studentRating: trip.studentRating,
+        createdAt: trip.createdAt,
+        startedAt: trip.startedAt,
+        completedAt: trip.completedAt,
+        cancelledAt: trip.cancelledAt,
+        cancelReason: trip.cancelReason,
+        student: {
+          fullName: trip.student.fullName,
+          email: trip.student.email,
+          faculty: trip.student.studentProfile?.faculty ?? null,
+        },
+        biker: trip.biker
+          ? {
+              fullName: trip.biker.fullName,
+              plateNumber: trip.biker.bikerProfile?.plateNumber ?? null,
+              securityBadgeNo: trip.biker.bikerProfile?.securityBadgeNo ?? null,
+            }
+          : null,
+        motionPointsCount: trip._count.motionLogs,
+        incidentsCount: trip._count.incidents,
+      })),
+    };
+  }
+
+  /**
+   * Allows Security & Super Admin to inspect any individual trip and its full
+   * recorded GPS motion trail. Every view writes an immutable row to `audit_logs`.
+   */
+  async inspectAnyTrip(
+    actor: AuthenticatedUser,
+    tripId: string,
+    reason?: string,
+    ipAddress?: string,
+  ) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        student: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            studentProfile: {
+              select: { faculty: true, idType: true, idNumber: true, verificationStatus: true },
+            },
+            trustedContacts: { select: { name: true, relationship: true, phone: true } },
+          },
+        },
+        biker: {
+          select: {
+            id: true,
+            fullName: true,
+            email: true,
+            phone: true,
+            bikerProfile: {
+              select: { plateNumber: true, securityBadgeNo: true, verificationStatus: true },
+            },
+          },
+        },
+        incidents: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            severity: true,
+            status: true,
+            description: true,
+            triggerLat: true,
+            triggerLng: true,
+            createdAt: true,
+            resolvedAt: true,
+          },
+        },
+        motionLogs: {
+          orderBy: { recordedAt: 'asc' },
+          take: 2000,
+        },
+      },
+    });
+
+    if (!trip) {
+      throw new NotFoundException('Trip not found');
+    }
+
+    const zones = await this.prisma.campusZone.findMany({
+      where: { id: { in: [trip.originZoneId, trip.destinationZoneId] } },
+      select: { id: true, code: true, name: true },
+    });
+    const zoneById = new Map(zones.map((z) => [z.id, z]));
+
+    await this.auditLog.record({
+      actorUserId: actor.id,
+      action: 'ADMIN_TRIP_VIEWED',
+      tripId: trip.id,
+      reason: reason?.trim() || 'Direct Security/Admin trip inspection',
+      ipAddress,
+    });
+
+    return {
+      trip: {
+        id: trip.id,
+        status: trip.status,
+        pickupLabel: trip.pickupLabel,
+        pickupLat: Number(trip.pickupLat),
+        pickupLng: Number(trip.pickupLng),
+        dropoffLabel: trip.dropoffLabel,
+        dropoffLat: Number(trip.dropoffLat),
+        dropoffLng: Number(trip.dropoffLng),
+        originZone: zoneById.get(trip.originZoneId) ?? null,
+        destinationZone: zoneById.get(trip.destinationZoneId) ?? null,
+        fareKobo: Number(trip.fareKobo),
+        appFeeKobo: Number(trip.appFeeKobo),
+        estMinutes: trip.estMinutes,
+        paymentMethod: trip.paymentMethod,
+        studentRating: trip.studentRating,
+        studentRatingNote: trip.studentRatingNote,
+        cancelReason: trip.cancelReason,
+        createdAt: trip.createdAt,
+        matchedAt: trip.matchedAt,
+        arrivedAt: trip.arrivedAt,
+        pinVerifiedAt: trip.pinVerifiedAt,
+        startedAt: trip.startedAt,
+        completedAt: trip.completedAt,
+        cancelledAt: trip.cancelledAt,
+        student: trip.student,
+        biker: trip.biker,
+      },
+      incidents: trip.incidents.map((inc) => ({
+        id: inc.id,
+        severity: inc.severity,
+        status: inc.status,
+        description: inc.description,
+        triggerLat: inc.triggerLat ? Number(inc.triggerLat) : null,
+        triggerLng: inc.triggerLng ? Number(inc.triggerLng) : null,
+        createdAt: inc.createdAt,
+        resolvedAt: inc.resolvedAt,
+      })),
+      motionReplay: trip.motionLogs.map((pt) => ({
+        id: pt.id.toString(),
+        userId: pt.userId,
+        role: pt.role,
+        lat: Number(pt.lat),
+        lng: Number(pt.lng),
+        accuracyMeters: Number(pt.accuracyMeters),
+        speedMps: Number(pt.speedMps),
+        headingDeg: Number(pt.headingDeg),
+        distanceDeltaMeters: Number(pt.distanceDeltaMeters),
+        motionState: pt.motionState,
+        batteryPct: pt.batteryPct,
+        recordedAt: pt.recordedAt,
+      })),
     };
   }
 }

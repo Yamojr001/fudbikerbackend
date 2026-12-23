@@ -155,4 +155,35 @@ describe('MotionTelemetryService', () => {
     expect(res.totalDistanceDeltaMeters).toBe(0);
     expect(prisma.motionTelemetryLog.createMany).not.toHaveBeenCalled();
   });
+
+  it('tracks live student GPS presence as strictly anonymous dots even at coarse indoor accuracy', async () => {
+    const res = await service.recordSamples(
+      { id: 'stu_secret_123', role: UserRole.STUDENT },
+      [
+        {
+          lat: 11.7072,
+          lng: 9.3675,
+          accuracyMeters: 420,
+          speedMps: 0.2,
+          recordedAt: '2026-12-23T08:30:00.000Z',
+        },
+      ],
+    );
+
+    expect(res.recordedCount).toBe(1);
+    const dots = store.listAnonymizedActiveUsers();
+    expect(dots).toHaveLength(1);
+    expect(dots[0].lat).toBeCloseTo(11.7072, 4);
+    expect(dots[0].lng).toBeCloseTo(9.3675, 4);
+    expect(dots[0].accuracyMeters).toBe(420);
+    expect(dots[0].onTrip).toBe(false);
+    // Zero PII / zero identifiers exposed
+    const keys = Object.keys(dots[0]);
+    expect(keys).not.toContain('id');
+    expect(keys).not.toContain('userId');
+    expect(keys).not.toContain('name');
+    expect(keys).not.toContain('fullName');
+    expect(keys).not.toContain('email');
+    expect(keys).not.toContain('phone');
+  });
 });

@@ -140,6 +140,8 @@ export class MotionTelemetryService {
       dropoffLng: number;
     } | null = null;
 
+    let studentOnActiveTrip = false;
+
     if (user.role === UserRole.BIKER) {
       const trip = await this.prisma.trip.findFirst({
         where: {
@@ -167,6 +169,25 @@ export class MotionTelemetryService {
           dropoffLat: Number(trip.dropoffLat),
           dropoffLng: Number(trip.dropoffLng),
         };
+      }
+    } else if (user.role === UserRole.STUDENT) {
+      const studentTrip = await this.prisma.trip.findFirst({
+        where: {
+          studentId: user.id,
+          status: {
+            in: [
+              TripStatus.MATCHING,
+              TripStatus.ASSIGNED,
+              TripStatus.ARRIVED,
+              TripStatus.IN_PROGRESS,
+            ],
+          },
+        },
+        select: { id: true },
+      });
+      if (studentTrip) {
+        fallbackTripId = studentTrip.id;
+        studentOnActiveTrip = true;
       }
     }
 
@@ -235,13 +256,31 @@ export class MotionTelemetryService {
     }
 
     const latest = ordered[ordered.length - 1];
+    const latestInferredMotionState =
+      latest.motionState ??
+      ((latest.speedMps ?? 0) >= 0.7 ? MotionState.MOVING : MotionState.STATIONARY);
+
+    // Keep live anonymous presence dot fresh for active students (even on deduplicated stationary pings)
+    if (user.role === UserRole.STUDENT && latest.accuracyMeters <= 5000) {
+      this.dispatchStore.upsertActiveUserLocation(user.id, {
+        lat: latest.lat,
+        lng: latest.lng,
+        accuracyMeters: latest.accuracyMeters,
+        motionState:
+          rowsToCreate.length > 0
+            ? rowsToCreate[rowsToCreate.length - 1].motionState
+            : latestInferredMotionState,
+        onTrip: studentOnActiveTrip,
+      });
+    }
+
     if (rowsToCreate.length === 0) {
       return {
         recordedCount: 0,
         totalDistanceDeltaMeters: 0,
         latestLat: latest.lat,
         latestLng: latest.lng,
-        latestMotionState: latest.motionState ?? MotionState.STATIONARY,
+        latestMotionState: latestInferredMotionState,
       };
     }
 
