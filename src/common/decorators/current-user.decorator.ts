@@ -8,6 +8,7 @@ export interface AuthenticatedUser {
   phone: string | null;
   role: UserRole;
   status: UserStatus;
+  hasPin?: boolean;
   bikerVerificationStatus?: VerificationStatus | null;
   studentVerificationStatus?: VerificationStatus | null;
 }

@@ -7,10 +7,13 @@ import {
 import { Public } from '../../common/decorators/public.decorator';
 import { AuthService } from './auth.service';
 import {
+  CheckAccountDto,
   GoogleAuthDto,
   LogoutDto,
+  PinLoginDto,
   RefreshTokenDto,
   RequestEmailOtpDto,
+  SetPinDto,
   VerifyEmailOtpDto,
 } from './dto/auth.dto';
 
@@ -48,6 +51,29 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   refreshTokens(@Body() dto: RefreshTokenDto) {
     return this.authService.refreshTokens(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  @Post('account/check')
+  @HttpCode(HttpStatus.OK)
+  checkAccount(@Body() dto: CheckAccountDto) {
+    return this.authService.checkAccount(dto);
+  }
+
+  @Public()
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('pin/login')
+  @HttpCode(HttpStatus.OK)
+  loginWithPin(@Body() dto: PinLoginDto) {
+    return this.authService.loginWithPin(dto);
+  }
+
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post('pin/set')
+  @HttpCode(HttpStatus.OK)
+  setUserPin(@CurrentUser() user: AuthenticatedUser, @Body() dto: SetPinDto) {
+    return this.authService.setUserPin(user.id, dto);
   }
 
   @Public()

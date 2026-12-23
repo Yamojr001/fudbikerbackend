@@ -74,3 +74,39 @@ export class LogoutDto {
   @MinLength(20)
   refreshToken: string;
 }
+
+export class CheckAccountDto {
+  @IsEmail()
+  @MaxLength(191)
+  email: string;
+}
+
+export class PinLoginDto {
+  @IsEmail()
+  @MaxLength(191)
+  email: string;
+
+  @IsString()
+  @Length(4, 6)
+  @Matches(/^\d{4,6}$/, { message: 'PIN must be 4 to 6 numeric digits' })
+  pin: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(4)
+  @MaxLength(128)
+  deviceId?: string;
+}
+
+export class SetPinDto {
+  @IsString()
+  @Length(4, 6)
+  @Matches(/^\d{4,6}$/, { message: 'PIN must be 4 to 6 numeric digits' })
+  pin: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(4, 6)
+  @Matches(/^\d{4,6}$/, { message: 'Current PIN must be 4 to 6 numeric digits' })
+  currentPin?: string;
+}

@@ -411,4 +411,77 @@ export class LedgerService {
       }),
     };
   }
+
+  async listWalletTransactions(
+    userId: string,
+    role: UserRole,
+    filters?: { type?: string; direction?: string; limit?: number },
+  ) {
+    const wallet = await this.ensureUserWallet(userId, role);
+    const take = Math.max(1, Math.min(100, filters?.limit ?? 60));
+
+    const validJournalTypes = new Set<string>(Object.values(JournalType));
+    const journalTypeFilter =
+      filters?.type && validJournalTypes.has(filters.type.toUpperCase())
+        ? (filters.type.toUpperCase() as JournalType)
+        : undefined;
+
+    const dir = filters?.direction?.toUpperCase();
+    const where: Prisma.LedgerEntryWhereInput = {
+      accountId: wallet.id,
+      ...(journalTypeFilter ? { journal: { journalType: journalTypeFilter } } : {}),
+      ...(dir === 'CREDIT' ? { creditKobo: { gt: 0n } } : {}),
+      ...(dir === 'DEBIT' ? { debitKobo: { gt: 0n } } : {}),
+    };
+
+    const [entries, totals] = await Promise.all([
+      this.prisma.ledgerEntry.findMany({
+        where,
+        include: {
+          journal: {
+            select: {
+              id: true,
+              reference: true,
+              journalType: true,
+              tripId: true,
+              description: true,
+              metadataJson: true,
+              createdAt: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take,
+      }),
+      this.prisma.ledgerEntry.aggregate({
+        where: { accountId: wallet.id },
+        _sum: { creditKobo: true, debitKobo: true },
+        _count: { _all: true },
+      }),
+    ]);
+
+    return {
+      accountId: wallet.id,
+      accountType: wallet.type,
+      balanceKobo: Number(wallet.cachedBalanceKobo),
+      totalCreditsKobo: Number(totals._sum.creditKobo ?? 0n),
+      totalDebitsKobo: Number(totals._sum.debitKobo ?? 0n),
+      totalCount: totals._count._all,
+      transactions: entries.map((entry) => {
+        const netKobo = Number(entry.creditKobo - entry.debitKobo);
+        return {
+          id: entry.id.toString(),
+          journalId: entry.journal.id,
+          reference: entry.journal.reference,
+          type: entry.journal.journalType,
+          tripId: entry.journal.tripId,
+          description: entry.journal.description,
+          amountKobo: netKobo,
+          direction: netKobo >= 0 ? 'CREDIT' : 'DEBIT',
+          metadata: entry.journal.metadataJson,
+          createdAt: entry.createdAt,
+        };
+      }),
+    };
+  }
 }

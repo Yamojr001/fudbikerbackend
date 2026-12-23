@@ -1,7 +1,7 @@
 import { ForbiddenException, HttpException, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { UserRole, UserStatus } from '@prisma/client';
+import { UserRole, UserStatus, VerificationStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AuthService } from './auth.service';
 import { EmailService } from './email.service';
@@ -12,6 +12,8 @@ describe('AuthService', () => {
   let prisma: {
     emailOtp: { count: jest.Mock; create: jest.Mock; findFirst: jest.Mock; update: jest.Mock };
     user: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
+    bikerProfile: { findUnique: jest.Mock };
+    studentProfile: { findUnique: jest.Mock };
     refreshToken: { create: jest.Mock; findUnique: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
   };
   let emailService: { sendOtpEmail: jest.Mock };
@@ -30,6 +32,12 @@ describe('AuthService', () => {
         findUnique: jest.fn(),
         create: jest.fn(),
         update: jest.fn(),
+      },
+      bikerProfile: {
+        findUnique: jest.fn().mockResolvedValue(null),
+      },
+      studentProfile: {
+        findUnique: jest.fn().mockResolvedValue(null),
       },
       refreshToken: {
         create: jest.fn(),
@@ -141,5 +149,73 @@ describe('AuthService', () => {
     expect(prisma.refreshToken.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { familyId: 'fam_1', revokedAt: null } }),
     );
+  });
+
+  it('sets a salted Login PIN and logs in a verified biker with bikerVerificationStatus intact', async () => {
+    let savedPinHash = '';
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'b_1',
+      email: 'jymungogo@gmail.com',
+      pinHash: null,
+      status: UserStatus.ACTIVE,
+      role: UserRole.BIKER,
+    });
+    prisma.user.update.mockImplementationOnce(async ({ data }: { data: { pinHash: string } }) => {
+      savedPinHash = data.pinHash;
+      return { id: 'b_1', pinHash: savedPinHash };
+    });
+
+    const setRes = await service.setUserPin('b_1', { pin: '2468' });
+    expect(setRes.hasPin).toBe(true);
+    expect(savedPinHash).toContain(':');
+
+    // Account check reports existing account with PIN
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'b_1',
+      status: UserStatus.ACTIVE,
+      pinHash: savedPinHash,
+    });
+    const check = await service.checkAccount({ email: 'jymungogo@gmail.com' });
+    expect(check).toEqual({ exists: true, hasPin: true });
+
+    // PIN login returns bikerVerificationStatus: VERIFIED so biker never sees onboarding again
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'b_1',
+      email: 'jymungogo@gmail.com',
+      fullName: 'Jamila Yusuf Musa',
+      phone: '09018710083',
+      role: UserRole.BIKER,
+      status: UserStatus.ACTIVE,
+      pinHash: savedPinHash,
+      pinFailedAttempts: 0,
+      pinLockedUntil: null,
+    });
+    prisma.bikerProfile.findUnique.mockResolvedValueOnce({
+      verificationStatus: VerificationStatus.VERIFIED,
+    });
+    prisma.refreshToken.create.mockResolvedValueOnce({ id: 'rt_pin' });
+
+    const loginRes = await service.loginWithPin({
+      email: 'jymungogo@gmail.com',
+      pin: '2468',
+      deviceId: 'dev-1',
+    });
+    expect(loginRes.user.hasPin).toBe(true);
+    expect(loginRes.user.bikerVerificationStatus).toBe(VerificationStatus.VERIFIED);
+
+    // Wrong PIN is rejected
+    prisma.user.findUnique.mockResolvedValueOnce({
+      id: 'b_1',
+      email: 'jymungogo@gmail.com',
+      role: UserRole.BIKER,
+      status: UserStatus.ACTIVE,
+      pinHash: savedPinHash,
+      pinFailedAttempts: 0,
+      pinLockedUntil: null,
+    });
+    prisma.user.update.mockResolvedValueOnce({});
+    await expect(
+      service.loginWithPin({ email: 'jymungogo@gmail.com', pin: '9999' }),
+    ).rejects.toThrow(UnauthorizedException);
   });
 });

@@ -60,6 +60,7 @@ export class JwtAuthGuard implements CanActivate {
         email: true,
         fullName: true,
         phone: true,
+        pinHash: true,
         role: true,
         status: true,
         bikerProfile: { select: { verificationStatus: true } },
@@ -84,6 +85,7 @@ export class JwtAuthGuard implements CanActivate {
       phone: user.phone,
       role: user.role,
       status: user.status,
+      hasPin: Boolean(user.pinHash),
       bikerVerificationStatus: user.bikerProfile?.verificationStatus ?? null,
       studentVerificationStatus: user.studentProfile?.verificationStatus ?? null,
     };

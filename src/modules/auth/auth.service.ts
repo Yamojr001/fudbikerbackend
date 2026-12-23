@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ForbiddenException,
   HttpException,
   HttpStatus,
@@ -11,11 +12,14 @@ import { User, UserRole, UserStatus, VerificationStatus } from '@prisma/client';
 import * as crypto from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
+  CheckAccountDto,
   GoogleAuthDto,
   LogoutDto,
+  PinLoginDto,
   RefreshTokenDto,
   RequestEmailOtpDto,
   SelfSignupRole,
+  SetPinDto,
   VerifyEmailOtpDto,
 } from './dto/auth.dto';
 import { EmailService } from './email.service';
@@ -24,6 +28,8 @@ import { GoogleTokenVerifier } from './google-token.verifier';
 const OTP_WINDOW_MINUTES = 10;
 const OTP_MAX_REQUESTS_PER_WINDOW = 3;
 const OTP_MAX_VERIFY_ATTEMPTS = 5;
+const PIN_MAX_FAILED_ATTEMPTS = 5;
+const PIN_LOCK_MINUTES = 15;
 
 export interface AuthTokenResponse {
   accessToken: string;
@@ -36,6 +42,9 @@ export interface AuthTokenResponse {
     phone: string | null;
     role: UserRole;
     status: UserStatus;
+    hasPin: boolean;
+    bikerVerificationStatus: VerificationStatus | null;
+    studentVerificationStatus: VerificationStatus | null;
   };
 }
 
@@ -198,6 +207,101 @@ export class AuthService {
     );
   }
 
+  async checkAccount(dto: CheckAccountDto): Promise<{
+    exists: boolean;
+    hasPin: boolean;
+  }> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true, status: true, pinHash: true },
+    });
+
+    if (!user) {
+      return { exists: false, hasPin: false };
+    }
+
+    this.assertUserAllowed(user);
+    return {
+      exists: true,
+      hasPin: Boolean(user.pinHash),
+    };
+  }
+
+  async loginWithPin(dto: PinLoginDto): Promise<AuthTokenResponse> {
+    const email = dto.email.trim().toLowerCase();
+    const user = await this.prisma.user.findUnique({ where: { email } });
+
+    if (!user || !user.pinHash) {
+      throw new UnauthorizedException(
+        'No Login PIN is configured for this account. Sign in with Email OTP first and set a PIN.',
+      );
+    }
+
+    this.assertUserAllowed(user);
+
+    const now = new Date();
+    if (user.pinLockedUntil && user.pinLockedUntil > now) {
+      const waitMins = Math.max(
+        1,
+        Math.ceil((user.pinLockedUntil.getTime() - now.getTime()) / 60_000),
+      );
+      throw new HttpException(
+        `Too many incorrect PIN attempts. Try again in ${waitMins} min or use Email OTP.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
+    const valid = this.verifyPinHash(dto.pin, user.pinHash);
+    if (!valid) {
+      const nextAttempts = user.pinFailedAttempts + 1;
+      const lockedUntil =
+        nextAttempts >= PIN_MAX_FAILED_ATTEMPTS
+          ? new Date(now.getTime() + PIN_LOCK_MINUTES * 60 * 1000)
+          : null;
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: {
+          pinFailedAttempts: lockedUntil ? 0 : nextAttempts,
+          pinLockedUntil: lockedUntil,
+        },
+      });
+      throw new UnauthorizedException('Incorrect Login PIN.');
+    }
+
+    if (user.pinFailedAttempts > 0 || user.pinLockedUntil) {
+      await this.prisma.user.update({
+        where: { id: user.id },
+        data: { pinFailedAttempts: 0, pinLockedUntil: null },
+      });
+    }
+
+    return this.issueSessionTokens(user, dto.deviceId);
+  }
+
+  async setUserPin(userId: string, dto: SetPinDto): Promise<{ hasPin: true }> {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException('Account not found');
+
+    if (user.pinHash && dto.currentPin !== undefined) {
+      if (!this.verifyPinHash(dto.currentPin, user.pinHash)) {
+        throw new BadRequestException('Current PIN is incorrect');
+      }
+    }
+
+    const pinHash = this.createPinHash(dto.pin);
+    await this.prisma.user.update({
+      where: { id: userId },
+      data: {
+        pinHash,
+        pinFailedAttempts: 0,
+        pinLockedUntil: null,
+      },
+    });
+
+    return { hasPin: true };
+  }
+
   async logout(dto: LogoutDto): Promise<{ success: true }> {
     const tokenHash = this.hashSecret(dto.refreshToken);
     await this.prisma.refreshToken.updateMany({
@@ -267,7 +371,8 @@ export class AuthService {
     existingFamilyId?: string,
   ): Promise<AuthTokenResponse> {
     const accessTtlSeconds = Number(this.configService.get<string>('JWT_ACCESS_TTL_SECONDS') ?? 900);
-    const refreshTtlDays = Number(this.configService.get<string>('JWT_REFRESH_TTL_DAYS') ?? 30);
+    // 90-day sliding refresh window so users stay logged in across device power-off & restarts
+    const refreshTtlDays = Number(this.configService.get<string>('JWT_REFRESH_TTL_DAYS') ?? 90);
 
     const accessToken = await this.jwtService.signAsync(
       {
@@ -286,15 +391,29 @@ export class AuthService {
     const familyId = existingFamilyId ?? crypto.randomUUID();
     const expiresAt = new Date(Date.now() + refreshTtlDays * 24 * 60 * 60 * 1000);
 
-    await this.prisma.refreshToken.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        familyId,
-        deviceId: deviceId ?? null,
-        expiresAt,
-      },
-    });
+    const [, bikerProfile, studentProfile] = await Promise.all([
+      this.prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash,
+          familyId,
+          deviceId: deviceId ?? null,
+          expiresAt,
+        },
+      }),
+      this.prisma.bikerProfile?.findUnique
+        ? this.prisma.bikerProfile.findUnique({
+            where: { userId: user.id },
+            select: { verificationStatus: true },
+          })
+        : Promise.resolve(null),
+      this.prisma.studentProfile?.findUnique
+        ? this.prisma.studentProfile.findUnique({
+            where: { userId: user.id },
+            select: { verificationStatus: true },
+          })
+        : Promise.resolve(null),
+    ]);
 
     return {
       accessToken,
@@ -307,8 +426,27 @@ export class AuthService {
         phone: user.phone,
         role: user.role,
         status: user.status,
+        hasPin: Boolean(user.pinHash),
+        bikerVerificationStatus: bikerProfile?.verificationStatus ?? null,
+        studentVerificationStatus: studentProfile?.verificationStatus ?? null,
       },
     };
+  }
+
+  private createPinHash(pin: string): string {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(pin, salt, 32).toString('hex');
+    return `${salt}:${derived}`;
+  }
+
+  private verifyPinHash(pin: string, storedHash: string): boolean {
+    const parts = storedHash.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, expectedHex] = parts;
+    const actualHex = crypto.scryptSync(pin, salt, 32).toString('hex');
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    const actualBuf = Buffer.from(actualHex, 'hex');
+    return expectedBuf.length === actualBuf.length && crypto.timingSafeEqual(expectedBuf, actualBuf);
   }
 
   private hashSecret(value: string): string {

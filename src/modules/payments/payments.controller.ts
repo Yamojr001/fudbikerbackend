@@ -6,6 +6,7 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Query,
   RawBodyRequest,
   Req,
 } from '@nestjs/common';
@@ -32,6 +33,21 @@ export class PaymentsController {
   @Get('wallet/summary')
   getWalletSummary(@CurrentUser() user: AuthenticatedUser) {
     return this.ledgerService.getWalletSummary(user.id, user.role);
+  }
+
+  @Roles(UserRole.STUDENT, UserRole.BIKER)
+  @Get('wallet/transactions')
+  getWalletTransactions(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query('type') type?: string,
+    @Query('direction') direction?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.ledgerService.listWalletTransactions(user.id, user.role, {
+      type,
+      direction,
+      limit: limit ? Number(limit) : undefined,
+    });
   }
 
   @Roles(UserRole.STUDENT, UserRole.BIKER)
