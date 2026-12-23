@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -15,6 +16,7 @@ import {
 import * as crypto from 'crypto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DispatchGateway } from '../dispatch/dispatch.gateway';
 import { LedgerService } from '../ledger/ledger.service';
 import { InitTopUpDto } from './dto/payments.dto';
 
@@ -35,6 +37,7 @@ export class PaymentsService {
     private readonly prisma: PrismaService,
     private readonly configService: ConfigService,
     private readonly ledgerService: LedgerService,
+    @Optional() private readonly dispatchGateway?: DispatchGateway,
   ) {}
 
   async initTopUp(user: AuthenticatedUser, dto: InitTopUpDto) {
@@ -148,7 +151,7 @@ export class PaymentsService {
 
     const rawEventHash = crypto.createHash('sha256').update(rawBody).digest('hex');
 
-    return this.prisma.$transaction(async (tx) => {
+    const txResult = await this.prisma.$transaction(async (tx) => {
       const lockedRows = await tx.$queryRaw<
         Array<{ id: string; user_id: string; amount_kobo: bigint; status: PaymentStatus }>
       >(
@@ -209,8 +212,30 @@ export class PaymentsService {
         tx,
       );
 
-      return { received: true, idempotent: false, reference, creditedKobo: Number(amountKobo) };
+      return {
+        received: true,
+        idempotent: false,
+        reference,
+        creditedKobo: Number(amountKobo),
+        _notifyUser: user,
+      };
     });
+
+    if ('_notifyUser' in txResult && txResult._notifyUser) {
+      await this.dispatchGateway?.notifyWalletUpdated(
+        txResult._notifyUser.id,
+        txResult._notifyUser.role,
+        'WALLET_TOPUP',
+      );
+      return {
+        received: txResult.received,
+        idempotent: txResult.idempotent,
+        reference: txResult.reference,
+        creditedKobo: txResult.creditedKobo,
+      };
+    }
+
+    return txResult;
   }
 
   async listUserPayments(userId: string) {

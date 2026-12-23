@@ -455,6 +455,14 @@ export class TripsService implements OnModuleDestroy {
       trip: this.serializeTripForRole(result, UserRole.BIKER),
     });
 
+    // Push updated wallet balances live over Socket.IO to both participants
+    void this.dispatchGateway.notifyWalletUpdated(
+      result.studentId,
+      UserRole.STUDENT,
+      'TRIP_COMPLETED',
+    );
+    void this.dispatchGateway.notifyWalletUpdated(biker.id, UserRole.BIKER, 'TRIP_COMPLETED');
+
     return this.serializeTripForRole(result, UserRole.BIKER);
   }
 

@@ -1,4 +1,10 @@
-import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
+import {
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  UsePipes,
+  ValidationPipe,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -10,10 +16,12 @@ import {
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
-import { UserRole, UserStatus } from '@prisma/client';
+import { LedgerAccountType, UserRole, UserStatus } from '@prisma/client';
 import { Namespace, Socket } from 'socket.io';
 import { AccessTokenPayload } from '../../common/guards/jwt-auth.guard';
 import { PrismaService } from '../../prisma/prisma.service';
+import { BIKER_MIN_ONLINE_BALANCE_KOBO } from '../ledger/ledger.constants';
+import { LedgerService } from '../ledger/ledger.service';
 import { DispatchStoreService } from './dispatch-store.service';
 import { MotionSampleDto } from './dto/telemetry.dto';
 import { MotionTelemetryService } from './motion-telemetry.service';
@@ -25,6 +33,7 @@ interface SocketUserData {
 }
 
 const MIN_LOCATION_SOCKET_INTERVAL_MS = 1500;
+const WALLET_WATCH_INTERVAL_MS = 5000;
 
 function isAllowedSocketOrigin(origin: string | undefined): boolean {
   // Native Flutter/mobile clients do not send a browser Origin header
@@ -45,12 +54,19 @@ function isAllowedSocketOrigin(origin: string | undefined): boolean {
     credentials: true,
   },
 })
-export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect {
+export class DispatchGateway
+  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy
+{
   @WebSocketServer()
   server!: Namespace;
 
   private readonly logger = new Logger(DispatchGateway.name);
   private readonly lastLocationAtBySocket = new Map<string, number>();
+  private readonly connectedWalletUsers = new Map<
+    string,
+    { role: UserRole; lastBalanceKobo: bigint | null }
+  >();
+  private walletWatchTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private readonly jwtService: JwtService,
@@ -58,7 +74,25 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
     private readonly prisma: PrismaService,
     private readonly dispatchStore: DispatchStoreService,
     private readonly motionTelemetry: MotionTelemetryService,
+    private readonly ledgerService: LedgerService,
   ) {}
+
+  onModuleInit(): void {
+    // Automatically detects deposits/credits (webhooks, trips, admin or direct DB top-ups)
+    // for all connected mobile clients within <= 5s and pushes `wallet:updated` over Socket.IO.
+    this.walletWatchTimer = setInterval(() => {
+      void this.pollConnectedWallets();
+    }, WALLET_WATCH_INTERVAL_MS);
+    this.walletWatchTimer.unref?.();
+  }
+
+  onModuleDestroy(): void {
+    if (this.walletWatchTimer) {
+      clearInterval(this.walletWatchTimer);
+      this.walletWatchTimer = null;
+    }
+    this.connectedWalletUsers.clear();
+  }
 
   async handleConnection(client: Socket): Promise<void> {
     try {
@@ -91,6 +125,15 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
 
       await client.join(`user:${user.id}`);
       await client.join(`role:${user.role}`);
+
+      if (user.role === UserRole.STUDENT || user.role === UserRole.BIKER) {
+        const wallet = await this.ledgerService.ensureUserWallet(user.id, user.role);
+        this.connectedWalletUsers.set(user.id, {
+          role: user.role,
+          lastBalanceKobo: wallet.cachedBalanceKobo,
+        });
+        client.emit('wallet:updated', this.buildWalletEventPayload(user.role, wallet.cachedBalanceKobo, 0n, 'SYNC'));
+      }
     } catch {
       client.disconnect(true);
     }
@@ -101,7 +144,125 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
     const user = client.data.user as SocketUserData | undefined;
     if (user) {
       this.dispatchStore.unregisterSocket(user.id, client.id);
+      if (this.dispatchStore.getSocketIds(user.id).length === 0) {
+        this.connectedWalletUsers.delete(user.id);
+      }
     }
+  }
+
+  @SubscribeMessage('wallet:check')
+  async handleWalletCheck(@ConnectedSocket() client: Socket) {
+    const user = client.data.user as SocketUserData | undefined;
+    if (!user || (user.role !== UserRole.STUDENT && user.role !== UserRole.BIKER)) {
+      return { ok: false };
+    }
+
+    const wallet = await this.ledgerService.ensureUserWallet(user.id, user.role);
+    const prev = this.connectedWalletUsers.get(user.id)?.lastBalanceKobo ?? wallet.cachedBalanceKobo;
+    const deltaKobo = wallet.cachedBalanceKobo - prev;
+    this.connectedWalletUsers.set(user.id, {
+      role: user.role,
+      lastBalanceKobo: wallet.cachedBalanceKobo,
+    });
+
+    const payload = this.buildWalletEventPayload(
+      user.role,
+      wallet.cachedBalanceKobo,
+      deltaKobo,
+      deltaKobo !== 0n ? 'BALANCE_CHANGED' : 'SYNC',
+    );
+    this.emitToUser(user.id, 'wallet:updated', payload);
+    return { ok: true, ...payload };
+  }
+
+  async notifyWalletUpdated(
+    userId: string,
+    role: UserRole,
+    reason = 'WALLET_UPDATED',
+  ): Promise<void> {
+    if (role !== UserRole.STUDENT && role !== UserRole.BIKER) return;
+    try {
+      const wallet = await this.ledgerService.ensureUserWallet(userId, role);
+      const prev = this.connectedWalletUsers.get(userId)?.lastBalanceKobo ?? wallet.cachedBalanceKobo;
+      const deltaKobo = wallet.cachedBalanceKobo - prev;
+      if (this.connectedWalletUsers.has(userId)) {
+        this.connectedWalletUsers.set(userId, {
+          role,
+          lastBalanceKobo: wallet.cachedBalanceKobo,
+        });
+      }
+      this.emitToUser(
+        userId,
+        'wallet:updated',
+        this.buildWalletEventPayload(role, wallet.cachedBalanceKobo, deltaKobo, reason),
+      );
+    } catch {
+      // Non-fatal notification failure
+    }
+  }
+
+  private async pollConnectedWallets(): Promise<void> {
+    if (this.connectedWalletUsers.size === 0) return;
+
+    const userIds = Array.from(this.connectedWalletUsers.keys());
+    try {
+      const accounts = await this.prisma.ledgerAccount.findMany({
+        where: {
+          ownerUserId: { in: userIds },
+          type: { in: [LedgerAccountType.STUDENT_WALLET, LedgerAccountType.BIKER_WALLET] },
+        },
+        select: {
+          ownerUserId: true,
+          cachedBalanceKobo: true,
+        },
+      });
+
+      for (const acc of accounts) {
+        if (!acc.ownerUserId) continue;
+        const tracked = this.connectedWalletUsers.get(acc.ownerUserId);
+        if (!tracked) continue;
+
+        if (tracked.lastBalanceKobo !== null && tracked.lastBalanceKobo !== acc.cachedBalanceKobo) {
+          const deltaKobo = acc.cachedBalanceKobo - tracked.lastBalanceKobo;
+          tracked.lastBalanceKobo = acc.cachedBalanceKobo;
+          this.emitToUser(
+            acc.ownerUserId,
+            'wallet:updated',
+            this.buildWalletEventPayload(
+              tracked.role,
+              acc.cachedBalanceKobo,
+              deltaKobo,
+              deltaKobo > 0n ? 'DEPOSIT_RECEIVED' : 'BALANCE_UPDATED',
+            ),
+          );
+        } else if (tracked.lastBalanceKobo === null) {
+          tracked.lastBalanceKobo = acc.cachedBalanceKobo;
+        }
+      }
+    } catch {
+      // Ignore transient poll errors during DB reconnect or shutdown
+    }
+  }
+
+  private buildWalletEventPayload(
+    role: UserRole,
+    balanceKobo: bigint,
+    deltaKobo: bigint,
+    reason: string,
+  ) {
+    const minOnlineBalanceKobo =
+      role === UserRole.BIKER ? Number(BIKER_MIN_ONLINE_BALANCE_KOBO) : 0;
+    const canGoOnlineByWallet =
+      role === UserRole.BIKER ? balanceKobo >= BIKER_MIN_ONLINE_BALANCE_KOBO : true;
+
+    return {
+      balanceKobo: Number(balanceKobo),
+      deltaKobo: Number(deltaKobo),
+      minOnlineBalanceKobo,
+      canGoOnlineByWallet,
+      reason,
+      updatedAt: new Date().toISOString(),
+    };
   }
 
   @UsePipes(
@@ -168,6 +329,7 @@ export class DispatchGateway implements OnGatewayConnection, OnGatewayDisconnect
    */
   forceDisconnectUser(userId: string, reason: string): void {
     this.dispatchStore.setBikerOffline(userId);
+    this.connectedWalletUsers.delete(userId);
     this.emitToUser(userId, 'account:suspended', { reason });
 
     // Disconnect every active socket in the /realtime namespace for this user
