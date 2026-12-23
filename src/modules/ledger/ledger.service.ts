@@ -1,5 +1,13 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { JournalType, LedgerAccount, LedgerAccountType, Prisma, UserRole } from '@prisma/client';
+import {
+  JournalType,
+  LedgerAccount,
+  LedgerAccountType,
+  PaymentMethod,
+  Prisma,
+  TripStatus,
+  UserRole,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import {
   APP_FEE_KOBO,
@@ -345,21 +353,81 @@ export class LedgerService {
     const startOfWeek = new Date(startOfToday);
     startOfWeek.setDate(startOfWeek.getDate() - 6);
 
+    const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+    const SHORT_DAY_LABELS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const;
+    const toLocalDateKey = (date: Date) => {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const d = String(date.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    };
+
     let todayCreditsKobo = 0n;
     let weekCreditsKobo = 0n;
+    let todayCashEarningsKobo = 0n;
+    let weekCashEarningsKobo = 0n;
     let todayCashFeesCount = 0;
+    let todayTripsCount = 0;
+    let weekTripsCount = 0;
+    let weekAppFeesKobo = 0n;
+
+    const dailyBuckets: Array<{
+      date: string;
+      dayLabel: string;
+      shortLabel: string;
+      walletNetKobo: bigint;
+      cashNetKobo: bigint;
+      appFeesKobo: bigint;
+      tripsCount: number;
+      isToday: boolean;
+    }> = [];
 
     if (role === UserRole.BIKER) {
-      const weekEntries = await this.prisma.ledgerEntry.findMany({
-        where: {
-          accountId: wallet.id,
-          createdAt: { gte: startOfWeek },
-          journal: {
-            journalType: { in: [JournalType.WALLET_TRIP, JournalType.CASH_TRIP_FEE] },
+      const bucketByDate = new Map<string, (typeof dailyBuckets)[number]>();
+      for (let i = 0; i < 7; i += 1) {
+        const day = new Date(startOfWeek);
+        day.setDate(startOfWeek.getDate() + i);
+        const key = toLocalDateKey(day);
+        const bucket = {
+          date: key,
+          dayLabel: DAY_LABELS[day.getDay()],
+          shortLabel: SHORT_DAY_LABELS[day.getDay()],
+          walletNetKobo: 0n,
+          cashNetKobo: 0n,
+          appFeesKobo: 0n,
+          tripsCount: 0,
+          isToday: i === 6,
+        };
+        dailyBuckets.push(bucket);
+        bucketByDate.set(key, bucket);
+      }
+
+      const [weekEntries, weekCompletedTrips] = await Promise.all([
+        this.prisma.ledgerEntry.findMany({
+          where: {
+            accountId: wallet.id,
+            createdAt: { gte: startOfWeek },
+            journal: {
+              journalType: { in: [JournalType.WALLET_TRIP, JournalType.CASH_TRIP_FEE] },
+            },
           },
-        },
-        include: { journal: { select: { journalType: true } } },
-      });
+          include: { journal: { select: { journalType: true } } },
+        }),
+        this.prisma.trip.findMany({
+          where: {
+            bikerId: userId,
+            status: TripStatus.COMPLETED,
+            completedAt: { gte: startOfWeek },
+          },
+          select: {
+            fareKobo: true,
+            appFeeKobo: true,
+            paymentMethod: true,
+            completedAt: true,
+            createdAt: true,
+          },
+        }),
+      ]);
 
       for (const entry of weekEntries) {
         if (entry.journal.journalType === JournalType.WALLET_TRIP) {
@@ -372,6 +440,60 @@ export class LedgerService {
           entry.createdAt >= startOfToday
         ) {
           todayCashFeesCount += 1;
+        }
+      }
+
+      if (weekCompletedTrips.length > 0) {
+        for (const trip of weekCompletedTrips) {
+          const ts = trip.completedAt ?? trip.createdAt;
+          const bucket = bucketByDate.get(toLocalDateKey(ts));
+          const netKobo = trip.fareKobo > trip.appFeeKobo ? trip.fareKobo - trip.appFeeKobo : 0n;
+
+          weekTripsCount += 1;
+          weekAppFeesKobo += trip.appFeeKobo;
+          if (ts >= startOfToday) {
+            todayTripsCount += 1;
+          }
+
+          if (trip.paymentMethod === PaymentMethod.CASH) {
+            weekCashEarningsKobo += netKobo;
+            if (ts >= startOfToday) {
+              todayCashEarningsKobo += netKobo;
+            }
+            if (bucket) {
+              bucket.cashNetKobo += netKobo;
+              bucket.appFeesKobo += trip.appFeeKobo;
+              bucket.tripsCount += 1;
+            }
+          } else if (bucket) {
+            bucket.walletNetKobo += netKobo;
+            bucket.appFeesKobo += trip.appFeeKobo;
+            bucket.tripsCount += 1;
+          }
+        }
+      } else {
+        // Fallback if ledger entries exist without matching Trip rows
+        for (const entry of weekEntries) {
+          const bucket = bucketByDate.get(toLocalDateKey(entry.createdAt));
+          if (!bucket) continue;
+          if (entry.journal.journalType === JournalType.WALLET_TRIP) {
+            bucket.walletNetKobo += entry.creditKobo;
+            bucket.appFeesKobo += APP_FEE_KOBO;
+            bucket.tripsCount += 1;
+            weekTripsCount += 1;
+            weekAppFeesKobo += APP_FEE_KOBO;
+            if (entry.createdAt >= startOfToday) {
+              todayTripsCount += 1;
+            }
+          } else if (entry.journal.journalType === JournalType.CASH_TRIP_FEE) {
+            bucket.appFeesKobo += entry.debitKobo;
+            bucket.tripsCount += 1;
+            weekTripsCount += 1;
+            weekAppFeesKobo += entry.debitKobo;
+            if (entry.createdAt >= startOfToday) {
+              todayTripsCount += 1;
+            }
+          }
         }
       }
     }
@@ -390,8 +512,26 @@ export class LedgerService {
       ...(role === UserRole.BIKER
         ? {
             todayWalletEarningsKobo: Number(todayCreditsKobo),
+            todayCashEarningsKobo: Number(todayCashEarningsKobo),
+            todayTotalEarningsKobo: Number(todayCreditsKobo + todayCashEarningsKobo),
+            todayTripsCount,
             weekWalletEarningsKobo: Number(weekCreditsKobo),
+            weekCashEarningsKobo: Number(weekCashEarningsKobo),
+            weekTotalEarningsKobo: Number(weekCreditsKobo + weekCashEarningsKobo),
+            weekTripsCount,
+            weekAppFeesKobo: Number(weekAppFeesKobo),
             todayCashFeeDeductionsCount: todayCashFeesCount,
+            dailyEarnings: dailyBuckets.map((b) => ({
+              date: b.date,
+              dayLabel: b.dayLabel,
+              shortLabel: b.shortLabel,
+              walletNetKobo: Number(b.walletNetKobo),
+              cashNetKobo: Number(b.cashNetKobo),
+              totalNetKobo: Number(b.walletNetKobo + b.cashNetKobo),
+              appFeesKobo: Number(b.appFeesKobo),
+              tripsCount: b.tripsCount,
+              isToday: b.isToday,
+            })),
           }
         : {}),
       transactions: recentEntries.map((entry) => {
