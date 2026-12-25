@@ -42,6 +42,7 @@ export class PlacesController {
   ): Promise<T> {
     const result = await work;
     this.dispatchGateway.broadcastCatalogUpdated(change, action);
+    this.dispatchGateway.notifyChanged(['places', 'live-map']);
     return result;
   }
 

@@ -181,6 +181,7 @@ export class VerificationService {
         });
       });
 
+      this.dispatchGateway.notifyChanged(['bikers', 'overview'], [userId]);
       return this.attachSignedBikerUrls(profile);
     } catch (error: unknown) {
       if ((error as { code?: string })?.code === 'P2002') {
@@ -267,6 +268,8 @@ export class VerificationService {
       ipAddress,
     });
 
+    this.dispatchGateway.notifyChanged(['bikers', 'overview'], [bikerUserId]);
+
     return this.attachSignedBikerUrls(updated);
   }
 
@@ -306,6 +309,8 @@ export class VerificationService {
       ipAddress,
     });
 
+    this.dispatchGateway.notifyChanged(['bikers', 'overview'], [bikerUserId]);
+
     return updated;
   }
 
@@ -340,6 +345,7 @@ export class VerificationService {
 
     // Immediately remove biker from online dispatch pool and sever active sockets
     this.dispatchGateway.forceDisconnectUser(targetUserId, dto.reason.trim());
+    this.dispatchGateway.notifyChanged(['bikers', 'overview', 'live-map']);
 
     return { userId: targetUserId, status: UserStatus.SUSPENDED };
   }

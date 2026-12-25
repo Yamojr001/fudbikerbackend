@@ -62,6 +62,8 @@ export class DispatchGateway
 
   private readonly logger = new Logger(DispatchGateway.name);
   private readonly lastLocationAtBySocket = new Map<string, number>();
+  private lastLiveMapTickAt = 0;
+  private lastBikesTickAt = 0;
   private readonly connectedWalletUsers = new Map<
     string,
     { role: UserRole; lastBalanceKobo: bigint | null }
@@ -300,6 +302,17 @@ export class DispatchGateway
     }
 
     const result = await this.motionTelemetry.recordSamples(user, [sample]);
+
+    // Push live map / nearby-bike changes (throttled) instead of clients polling
+    const tickNow = Date.now();
+    if (tickNow - this.lastLiveMapTickAt >= 2000) {
+      this.lastLiveMapTickAt = tickNow;
+      this.emitToAdmins('realtime:changed', { topics: ['live-map'], at: new Date().toISOString() });
+    }
+    if (user.role === UserRole.BIKER && tickNow - this.lastBikesTickAt >= 3000) {
+      this.lastBikesTickAt = tickNow;
+      this.server?.to(`role:${UserRole.STUDENT}`).emit('bikes:changed', { at: new Date().toISOString() });
+    }
     if (result.activeTripBroadcast) {
       this.emitToUser(result.activeTripBroadcast.studentId, 'trip:biker_location', {
         tripId: result.activeTripBroadcast.tripId,
@@ -323,6 +336,18 @@ export class DispatchGateway
   /** Broadcast to every connected app so zone/place/fare edits show up without a manual refresh. */
   broadcastCatalogUpdated(change: 'zone' | 'place' | 'fare', action: string): void {
     this.server?.emit('catalog:updated', { change, action, at: new Date().toISOString() });
+  }
+
+  /**
+   * Generic realtime invalidation: tells Security/Admin consoles and the listed users
+   * which data topics changed so their screens refetch instantly (no manual refresh).
+   */
+  notifyChanged(topics: string[], userIds: Array<string | null | undefined> = []): void {
+    const payload = { topics, at: new Date().toISOString() };
+    this.emitToAdmins('realtime:changed', payload);
+    for (const userId of new Set(userIds)) {
+      if (userId) this.emitToUser(userId, 'realtime:changed', payload);
+    }
   }
 
   emitToAdmins(event: string, payload: unknown): void {

@@ -58,6 +58,7 @@ export class SafetyService {
       ipAddress,
     });
 
+    this.dispatchGateway.notifyChanged(['incidents', 'overview', 'trips']);
     this.dispatchGateway.emitToAdmins('incident:sos', {
       incidentId: incident.id,
       severity: incident.severity,
@@ -256,6 +257,8 @@ export class SafetyService {
       reason: dto.resolutionNote.trim(),
       ipAddress,
     });
+
+    this.dispatchGateway.notifyChanged(['incidents', 'overview']);
 
     return updated;
   }

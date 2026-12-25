@@ -168,6 +168,8 @@ export class TripsService implements OnModuleDestroy {
       onTrip: true,
     });
 
+    this.dispatchGateway.notifyChanged(['trips', 'overview', 'live-map'], [student.id]);
+
     const offeredBikerIds = this.dispatchOfferToNearestBikers(trip);
     this.scheduleMatchingTimeout(trip.id);
     if (offeredBikerIds.length > 0) {
@@ -317,6 +319,7 @@ export class TripsService implements OnModuleDestroy {
     }
 
     this.dispatchStore.setBikerActiveTrip(biker.id, tripId);
+    this.dispatchGateway.notifyChanged(['trips', 'overview', 'live-map'], [biker.id]);
     this.clearTripDispatchTimers(tripId);
     this.declinedBikersByTrip.delete(tripId);
 
@@ -369,6 +372,7 @@ export class TripsService implements OnModuleDestroy {
       data: { status: TripStatus.ARRIVED, arrivedAt: new Date() },
     });
 
+    this.dispatchGateway.notifyChanged(['trips'], [updated.studentId, updated.bikerId]);
     this.dispatchGateway.emitToUser(updated.studentId, 'trip:updated', {
       trip: this.serializeTripForRole(updated, UserRole.STUDENT),
     });
@@ -404,6 +408,7 @@ export class TripsService implements OnModuleDestroy {
       },
     });
 
+    this.dispatchGateway.notifyChanged(['trips', 'live-map'], [updated.studentId, updated.bikerId]);
     this.dispatchGateway.emitToUser(updated.studentId, 'trip:started', {
       trip: this.serializeTripForRole(updated, UserRole.STUDENT),
     });
@@ -463,6 +468,10 @@ export class TripsService implements OnModuleDestroy {
     this.dispatchStore.setBikerActiveTrip(biker.id, null);
     this.dispatchStore.setActiveUserOnTrip(result.studentId, false);
 
+    this.dispatchGateway.notifyChanged(
+      ['trips', 'overview', 'finance', 'live-map'],
+      [result.studentId, biker.id],
+    );
     this.dispatchGateway.emitToUser(result.studentId, 'trip:completed', {
       trip: this.serializeTripForRole(result, UserRole.STUDENT),
     });
@@ -514,6 +523,7 @@ export class TripsService implements OnModuleDestroy {
       });
     }
     this.dispatchStore.setActiveUserOnTrip(trip.studentId, false);
+    this.dispatchGateway.notifyChanged(['trips', 'overview', 'live-map'], [trip.studentId, trip.bikerId]);
     this.dispatchGateway.emitToUser(trip.studentId, 'trip:cancelled', {
       tripId: updated.id,
       reason: updated.cancelReason,
@@ -709,6 +719,7 @@ export class TripsService implements OnModuleDestroy {
         });
         if (trip) {
           this.dispatchStore.setActiveUserOnTrip(trip.studentId, false);
+          this.dispatchGateway.notifyChanged(['trips', 'overview'], [trip.studentId]);
           this.dispatchGateway.emitToUser(trip.studentId, 'trip:no_bikers_available', {
             tripId,
             reason: trip.cancelReason,
