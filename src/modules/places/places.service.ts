@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { CampusPlaceCategory, Prisma } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import {
   computePolygonAreaSqMeters,
@@ -59,6 +59,22 @@ export class PlacesService {
           polygonJson: hasPolygon
             ? (dto.polygon as unknown as Prisma.InputJsonValue)
             : Prisma.JsonNull,
+          createdById: actorUserId,
+        },
+      });
+
+      // Automatically register a default center CampusPlace so every new Circle/Polygon
+      // zone immediately appears in Places Directory and Student pickup/drop-off pickers.
+      await this.prisma.campusPlace.create({
+        data: {
+          zoneId: created.id,
+          name: created.name,
+          category: CampusPlaceCategory.OTHER,
+          aliasesJson: [created.code],
+          lat: centerLat.toFixed(7),
+          lng: centerLng.toFixed(7),
+          isQuickPick: true,
+          isActive: true,
           createdById: actorUserId,
         },
       });
