@@ -24,11 +24,26 @@ import {
   UpdateCampusPlaceDto,
   UpdateCampusZoneDto,
 } from './dto/places.dto';
+import { DispatchGateway } from '../dispatch/dispatch.gateway';
 import { PlacesService } from './places.service';
 
 @Controller()
 export class PlacesController {
-  constructor(private readonly placesService: PlacesService) {}
+  constructor(
+    private readonly placesService: PlacesService,
+    private readonly dispatchGateway: DispatchGateway,
+  ) {}
+
+  /** Tells every connected mobile app to re-fetch zones, places and fares immediately. */
+  private async notifyCatalogChanged<T>(
+    change: 'zone' | 'place' | 'fare',
+    action: 'created' | 'updated' | 'deleted',
+    work: Promise<T>,
+  ): Promise<T> {
+    const result = await work;
+    this.dispatchGateway.broadcastCatalogUpdated(change, action);
+    return result;
+  }
 
   // --- Mobile & Public Campus Catalog ---
   @Public()
@@ -83,7 +98,7 @@ export class PlacesController {
     @Body() dto: CreateCampusZoneDto,
     @Ip() ip: string,
   ) {
-    return this.placesService.createZone(actor.id, dto, ip);
+    return this.notifyCatalogChanged('zone', 'created', this.placesService.createZone(actor.id, dto, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN)
@@ -94,7 +109,7 @@ export class PlacesController {
     @Body() dto: UpdateCampusZoneDto,
     @Ip() ip: string,
   ) {
-    return this.placesService.updateZone(actor.id, zoneId, dto, ip);
+    return this.notifyCatalogChanged('zone', 'updated', this.placesService.updateZone(actor.id, zoneId, dto, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN)
@@ -104,7 +119,7 @@ export class PlacesController {
     @Param('zoneId') zoneId: string,
     @Ip() ip: string,
   ) {
-    return this.placesService.deleteZone(actor.id, zoneId, ip);
+    return this.notifyCatalogChanged('zone', 'deleted', this.placesService.deleteZone(actor.id, zoneId, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
@@ -120,7 +135,7 @@ export class PlacesController {
     @Body() dto: CreateCampusPlaceDto,
     @Ip() ip: string,
   ) {
-    return this.placesService.createPlace(actor.id, dto, ip);
+    return this.notifyCatalogChanged('place', 'created', this.placesService.createPlace(actor.id, dto, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN)
@@ -131,7 +146,7 @@ export class PlacesController {
     @Body() dto: UpdateCampusPlaceDto,
     @Ip() ip: string,
   ) {
-    return this.placesService.updatePlace(actor.id, placeId, dto, ip);
+    return this.notifyCatalogChanged('place', 'updated', this.placesService.updatePlace(actor.id, placeId, dto, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN)
@@ -141,7 +156,7 @@ export class PlacesController {
     @Param('placeId') placeId: string,
     @Ip() ip: string,
   ) {
-    return this.placesService.disablePlace(actor.id, placeId, ip);
+    return this.notifyCatalogChanged('place', 'deleted', this.placesService.disablePlace(actor.id, placeId, ip));
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
@@ -157,6 +172,6 @@ export class PlacesController {
     @Body() dto: BulkUpsertFaresDto,
     @Ip() ip: string,
   ) {
-    return this.placesService.bulkUpsertFares(actor.id, dto, ip);
+    return this.notifyCatalogChanged('fare', 'updated', this.placesService.bulkUpsertFares(actor.id, dto, ip));
   }
 }

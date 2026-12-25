@@ -320,6 +320,11 @@ export class DispatchGateway
     this.server?.to(`user:${userId}`).emit(event, payload);
   }
 
+  /** Broadcast to every connected app so zone/place/fare edits show up without a manual refresh. */
+  broadcastCatalogUpdated(change: 'zone' | 'place' | 'fare', action: string): void {
+    this.server?.emit('catalog:updated', { change, action, at: new Date().toISOString() });
+  }
+
   emitToAdmins(event: string, payload: unknown): void {
     this.server?.to(`role:${UserRole.SECURITY}`).to(`role:${UserRole.SUPER_ADMIN}`).emit(event, payload);
   }
