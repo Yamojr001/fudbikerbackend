@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CampusPlaceCategory, Prisma } from '@prisma/client';
+import { CampusPlaceCategory, Prisma, TripStatus } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import {
   computePolygonAreaSqMeters,
@@ -544,6 +544,7 @@ export class PlacesService {
     if (originZoneId === destinationZoneId) {
       // Short intra-zone campus hop defaults to minimum base fare ₦100 (10000 kobo)
       const fareKobo = 10_000;
+      const avg = await this.getAverageBikerTripMinutes(originZoneId, destinationZoneId, 2);
       return {
         originZoneId,
         destinationZoneId,
@@ -551,7 +552,9 @@ export class PlacesService {
         studentTotalKobo: fareKobo,
         appFeeKobo: FLAT_APP_FEE_KOBO,
         bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
-        estMinutes: 2,
+        estMinutes: avg.estMinutes,
+        etaSource: avg.source,
+        etaSampleCount: avg.sampleCount,
         feeModel: 'BIKER_CHARGED',
       };
     }
@@ -571,6 +574,11 @@ export class PlacesService {
     }
 
     const fareKobo = Number(fare.fareKobo);
+    const avg = await this.getAverageBikerTripMinutes(
+      originZoneId,
+      destinationZoneId,
+      fare.estMinutes,
+    );
     return {
       originZone: fare.originZone,
       destinationZone: fare.destinationZone,
@@ -578,8 +586,61 @@ export class PlacesService {
       studentTotalKobo: fareKobo,
       appFeeKobo: FLAT_APP_FEE_KOBO,
       bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
-      estMinutes: fare.estMinutes,
+      estMinutes: avg.estMinutes,
+      etaSource: avg.source,
+      etaSampleCount: avg.sampleCount,
       feeModel: 'BIKER_CHARGED',
+    };
+  }
+
+  /**
+   * Computes ride duration from the historical average completed trip times of bikers
+   * on the same route (or reverse direction if needed), falling back to the configured
+   * route estimate only when no completed rides exist yet.
+   */
+  private async getAverageBikerTripMinutes(
+    originZoneId: string,
+    destinationZoneId: string,
+    fallbackMinutes: number,
+  ): Promise<{ estMinutes: number; sampleCount: number; source: 'BIKER_AVERAGE' | 'DEFAULT_ESTIMATE' }> {
+    const completed = await this.prisma.trip.findMany({
+      where: {
+        status: TripStatus.COMPLETED,
+        startedAt: { not: null },
+        completedAt: { not: null },
+        OR: [
+          { originZoneId, destinationZoneId },
+          { originZoneId: destinationZoneId, destinationZoneId: originZoneId },
+        ],
+      },
+      select: { startedAt: true, completedAt: true },
+      orderBy: { completedAt: 'desc' },
+      take: 50,
+    });
+
+    let totalMinutes = 0;
+    let count = 0;
+    for (const trip of completed) {
+      if (!trip.startedAt || !trip.completedAt) continue;
+      const mins = (trip.completedAt.getTime() - trip.startedAt.getTime()) / 60_000;
+      if (mins >= 0.5 && mins <= 90) {
+        totalMinutes += mins;
+        count += 1;
+      }
+    }
+
+    if (count === 0) {
+      return {
+        estMinutes: fallbackMinutes,
+        sampleCount: 0,
+        source: 'DEFAULT_ESTIMATE',
+      };
+    }
+
+    return {
+      estMinutes: Math.max(1, Math.round(totalMinutes / count)),
+      sampleCount: count,
+      source: 'BIKER_AVERAGE',
     };
   }
 

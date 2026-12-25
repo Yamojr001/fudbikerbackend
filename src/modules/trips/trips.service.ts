@@ -170,7 +170,11 @@ export class TripsService implements OnModuleDestroy {
 
     this.dispatchGateway.notifyChanged(['trips', 'overview', 'live-map'], [student.id]);
 
-    const offeredBikerIds = this.dispatchOfferToNearestBikers(trip);
+    const offeredBikerIds = this.dispatchOfferToNearestBikers(
+      trip,
+      undefined,
+      dto.preferredBikerId,
+    );
     this.scheduleMatchingTimeout(trip.id);
     if (offeredBikerIds.length > 0) {
       this.scheduleOfferCascade(trip.id, offeredBikerIds);
@@ -560,6 +564,7 @@ export class TripsService implements OnModuleDestroy {
         where: { userId: trip.bikerId },
         data: { ratingAvg: agg._avg.studentRating.toFixed(2) },
       });
+      this.dispatchStore.updateBikerRating(trip.bikerId, agg._avg.studentRating);
     }
 
     return { rated: true, rating: dto.rating };
@@ -731,12 +736,23 @@ export class TripsService implements OnModuleDestroy {
     }
   }
 
-  private dispatchOfferToNearestBikers(trip: Trip, exclude?: Set<string>): string[] {
-    const candidates = this.dispatchStore.findNearestAvailableBikers(
-      Number(trip.pickupLat),
-      Number(trip.pickupLng),
-      { excludeBikerIds: exclude, limit: 3 },
-    );
+  private dispatchOfferToNearestBikers(
+    trip: Trip,
+    exclude?: Set<string>,
+    preferredBikerId?: string,
+  ): string[] {
+    const preferred = preferredBikerId
+      ? this.dispatchStore.getOnlineBiker(preferredBikerId)
+      : undefined;
+
+    const candidates =
+      preferred && !exclude?.has(preferred.bikerId)
+        ? [preferred]
+        : this.dispatchStore.findNearestAvailableBikers(
+            Number(trip.pickupLat),
+            Number(trip.pickupLng),
+            { excludeBikerIds: exclude, limit: 3 },
+          );
 
     const fareKobo = Number(trip.fareKobo);
     const appFeeKobo = Number(trip.appFeeKobo);

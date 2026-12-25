@@ -67,7 +67,9 @@ export class MotionTelemetryService {
       bikerId: user.id,
       fullName: user.fullName ?? 'Verified Biker',
       plateNumber: profile.plateNumber ?? 'UNASSIGNED',
+      securityBadgeNo: profile.securityBadgeNo ?? null,
       ratingAvg: Number(profile.ratingAvg),
+      completedTripsCount: profile.completedTripsCount ?? 0,
       lat: dto.lat,
       lng: dto.lng,
       headingDeg: dto.headingDeg ?? 0,
@@ -97,9 +99,14 @@ export class MotionTelemetryService {
     };
   }
 
-  goBikerOffline(bikerId: string) {
-    this.dispatchStore.setBikerOffline(bikerId);
-    return { online: false };
+  goBikerOffline(bikerId: string, reason = 'OFFLINE', note?: string) {
+    this.dispatchStore.setBikerOffline(bikerId, reason, note);
+    return {
+      online: false,
+      status: reason,
+      note: note ?? null,
+      updatedAt: new Date().toISOString(),
+    };
   }
 
   /**
@@ -357,6 +364,170 @@ export class MotionTelemetryService {
         motionState: b.motionState,
         distanceMeters: Math.round(b.distanceMeters),
       })),
+    };
+  }
+
+  /**
+   * Returns up to 5 closest riders for a student's pickup:
+   * - Available online bikers within 20 km, AND
+   * - Bikers currently finishing an IN_PROGRESS drop-off near the student's pickup soon.
+   * Sorted by ETA ascending, then rider rating descending, then distance ascending.
+   */
+  async getCandidateBikersForStudent(pickupLat: number, pickupLng: number, limit = 5) {
+    const safeLimit = Math.max(1, Math.min(10, limit));
+    const online = this.dispatchStore.listOnlineBikers();
+    if (online.length === 0) {
+      return { count: 0, riders: [] };
+    }
+
+    const busyTripIds = online
+      .map((b) => b.activeTripId)
+      .filter((id): id is string => Boolean(id));
+
+    const activeTrips =
+      busyTripIds.length > 0
+        ? await this.prisma.trip.findMany({
+            where: {
+              id: { in: busyTripIds },
+              status: TripStatus.IN_PROGRESS,
+            },
+            select: {
+              id: true,
+              dropoffLat: true,
+              dropoffLng: true,
+              dropoffLabel: true,
+            },
+          })
+        : [];
+    const activeTripById = new Map(activeTrips.map((t) => [t.id, t]));
+
+    type CandidateRider = {
+      bikerId: string;
+      fullName: string;
+      plateNumber: string;
+      securityBadgeNo: string | null;
+      ratingAvg: number;
+      completedTripsCount: number;
+      lat: number;
+      lng: number;
+      headingDeg: number;
+      speedMps: number;
+      motionState: MotionState;
+      distanceMeters: number;
+      etaMinutes: number;
+      availabilityStatus: 'AVAILABLE' | 'FINISHING_SOON';
+      finishingDropoffLabel: string | null;
+    };
+
+    const candidates: CandidateRider[] = [];
+
+    // Derive fleet average travel speed (m/s) from real completed biker trips rather than static guesses
+    const recentCompleted = await this.prisma.trip.findMany({
+      where: {
+        status: TripStatus.COMPLETED,
+        startedAt: { not: null },
+        completedAt: { not: null },
+      },
+      select: {
+        pickupLat: true,
+        pickupLng: true,
+        dropoffLat: true,
+        dropoffLng: true,
+        startedAt: true,
+        completedAt: true,
+      },
+      orderBy: { completedAt: 'desc' },
+      take: 40,
+    });
+
+    let totalMeters = 0;
+    let totalSeconds = 0;
+    for (const t of recentCompleted) {
+      if (!t.startedAt || !t.completedAt) continue;
+      const secs = (t.completedAt.getTime() - t.startedAt.getTime()) / 1000;
+      if (secs < 20 || secs > 5400) continue;
+      const dist = haversineDistanceMeters(
+        Number(t.pickupLat),
+        Number(t.pickupLng),
+        Number(t.dropoffLat),
+        Number(t.dropoffLng),
+      );
+      if (dist < 40) continue;
+      totalMeters += dist * 1.25;
+      totalSeconds += secs;
+    }
+    const historicalAvgSpeedMps =
+      totalSeconds >= 30
+        ? Math.max(3.0, Math.min(14.0, totalMeters / totalSeconds))
+        : 5.5;
+
+    for (const biker of online) {
+      const effectiveSpeed = Math.max(biker.speedMps, historicalAvgSpeedMps);
+
+      if (!biker.activeTripId) {
+        const dist = haversineDistanceMeters(pickupLat, pickupLng, biker.lat, biker.lng);
+        if (dist > 20_000) continue;
+        const etaMinutes = Math.max(1, Math.ceil((dist * 1.3) / effectiveSpeed / 60));
+        candidates.push({
+          bikerId: biker.bikerId,
+          fullName: biker.fullName,
+          plateNumber: biker.plateNumber,
+          securityBadgeNo: biker.securityBadgeNo ?? null,
+          ratingAvg: Number(biker.ratingAvg.toFixed(2)),
+          completedTripsCount: biker.completedTripsCount ?? 0,
+          lat: biker.lat,
+          lng: biker.lng,
+          headingDeg: biker.headingDeg,
+          speedMps: biker.speedMps,
+          motionState: biker.motionState,
+          distanceMeters: Math.round(dist),
+          etaMinutes,
+          availabilityStatus: 'AVAILABLE',
+          finishingDropoffLabel: null,
+        });
+      } else {
+        const trip = activeTripById.get(biker.activeTripId);
+        if (!trip) continue;
+        const dropLat = Number(trip.dropoffLat);
+        const dropLng = Number(trip.dropoffLng);
+        const remainingToDropoff = haversineDistanceMeters(biker.lat, biker.lng, dropLat, dropLng);
+        const dropoffToPickup = haversineDistanceMeters(dropLat, dropLng, pickupLat, pickupLng);
+
+        // Eligible if finishing drop-off within ~1.2km AND that drop-off is within ~2.5km of student pickup
+        if (remainingToDropoff <= 1200 && dropoffToPickup <= 2500) {
+          const totalDist = remainingToDropoff + dropoffToPickup;
+          const etaMinutes = Math.max(2, Math.ceil((totalDist * 1.3) / effectiveSpeed / 60) + 1);
+          candidates.push({
+            bikerId: biker.bikerId,
+            fullName: biker.fullName,
+            plateNumber: biker.plateNumber,
+            securityBadgeNo: biker.securityBadgeNo ?? null,
+            ratingAvg: Number(biker.ratingAvg.toFixed(2)),
+            completedTripsCount: biker.completedTripsCount ?? 0,
+            lat: biker.lat,
+            lng: biker.lng,
+            headingDeg: biker.headingDeg,
+            speedMps: biker.speedMps,
+            motionState: biker.motionState,
+            distanceMeters: Math.round(totalDist),
+            etaMinutes,
+            availabilityStatus: 'FINISHING_SOON',
+            finishingDropoffLabel: trip.dropoffLabel,
+          });
+        }
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.etaMinutes !== b.etaMinutes) return a.etaMinutes - b.etaMinutes;
+      if (a.ratingAvg !== b.ratingAvg) return b.ratingAvg - a.ratingAvg;
+      return a.distanceMeters - b.distanceMeters;
+    });
+
+    const top = candidates.slice(0, safeLimit);
+    return {
+      count: top.length,
+      riders: top,
     };
   }
 

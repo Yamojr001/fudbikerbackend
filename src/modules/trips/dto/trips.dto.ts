@@ -66,6 +66,11 @@ export class CreateTripDto {
 
   @IsEnum(PaymentMethod)
   paymentMethod: PaymentMethod;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(64)
+  preferredBikerId?: string;
 }
 
 export class VerifyPinDto {

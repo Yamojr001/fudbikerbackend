@@ -18,6 +18,24 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+export enum BikerAvailabilityReason {
+  OFFLINE = 'OFFLINE',
+  ON_BREAK = 'ON_BREAK',
+  ON_PRAYER = 'ON_PRAYER',
+  CLOSED_DAY = 'CLOSED_DAY',
+}
+
+export class GoOfflineDto {
+  @IsOptional()
+  @IsEnum(BikerAvailabilityReason)
+  reason?: BikerAvailabilityReason;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  note?: string;
+}
+
 export class GoOnlineDto {
   @IsNumber()
   @IsLatitude()

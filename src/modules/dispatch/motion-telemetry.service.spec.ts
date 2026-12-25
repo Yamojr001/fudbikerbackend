@@ -9,7 +9,7 @@ describe('MotionTelemetryService', () => {
   let service: MotionTelemetryService;
   let prisma: {
     bikerProfile: { findUnique: jest.Mock };
-    trip: { findFirst: jest.Mock };
+    trip: { findFirst: jest.Mock; findMany: jest.Mock };
     motionTelemetryLog: { findFirst: jest.Mock; createMany: jest.Mock };
   };
   let ledger: { getBikerBalanceKobo: jest.Mock };
@@ -18,7 +18,7 @@ describe('MotionTelemetryService', () => {
   beforeEach(() => {
     prisma = {
       bikerProfile: { findUnique: jest.fn() },
-      trip: { findFirst: jest.fn().mockResolvedValue(null) },
+      trip: { findFirst: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]) },
       motionTelemetryLog: {
         findFirst: jest.fn().mockResolvedValue(null),
         createMany: jest.fn().mockResolvedValue({ count: 2 }),
@@ -185,5 +185,58 @@ describe('MotionTelemetryService', () => {
     expect(keys).not.toContain('fullName');
     expect(keys).not.toContain('email');
     expect(keys).not.toContain('phone');
+  });
+
+  it('returns top 5 candidate riders including both AVAILABLE and FINISHING_SOON bikers with ETA and rating', async () => {
+    store.setBikerOnline({
+      bikerId: 'b_avail',
+      fullName: 'Musa Available',
+      plateNumber: 'JGW-101-AA',
+      securityBadgeNo: 'FUD-SEC-01',
+      ratingAvg: 4.9,
+      completedTripsCount: 42,
+      lat: 11.7072,
+      lng: 9.3672,
+      headingDeg: 90,
+      speedMps: 6.0,
+      accuracyMeters: 6,
+      motionState: 'MOVING',
+      activeTripId: null,
+      lastSeenAt: new Date(),
+    });
+    store.setBikerOnline({
+      bikerId: 'b_finishing',
+      fullName: 'Sadiq Finishing',
+      plateNumber: 'JGW-202-BB',
+      securityBadgeNo: 'FUD-SEC-02',
+      ratingAvg: 4.7,
+      completedTripsCount: 18,
+      lat: 11.7085,
+      lng: 9.3685,
+      headingDeg: 180,
+      speedMps: 5.5,
+      accuracyMeters: 8,
+      motionState: 'MOVING',
+      activeTripId: 'trip_active_1',
+      lastSeenAt: new Date(),
+    });
+    prisma.trip.findMany.mockResolvedValueOnce([
+      {
+        id: 'trip_active_1',
+        dropoffLat: '11.7075000',
+        dropoffLng: '9.3675000',
+        dropoffLabel: 'FUD Gate 2',
+      },
+    ]);
+
+    const res = await service.getCandidateBikersForStudent(11.707, 9.367, 5);
+    expect(res.count).toBe(2);
+    expect(res.riders[0].bikerId).toBe('b_avail');
+    expect(res.riders[0].availabilityStatus).toBe('AVAILABLE');
+    expect(res.riders[0].ratingAvg).toBe(4.9);
+    expect(res.riders[1].bikerId).toBe('b_finishing');
+    expect(res.riders[1].availabilityStatus).toBe('FINISHING_SOON');
+    expect(res.riders[1].finishingDropoffLabel).toBe('FUD Gate 2');
+    expect(res.riders[1].etaMinutes).toBeGreaterThanOrEqual(2);
   });
 });

@@ -6,7 +6,9 @@ export interface OnlineBikerPresence {
   bikerId: string;
   fullName: string;
   plateNumber: string;
+  securityBadgeNo?: string | null;
   ratingAvg: number;
+  completedTripsCount?: number;
   lat: number;
   lng: number;
   headingDeg: number;
@@ -30,11 +32,18 @@ export interface AnonymousUserDot {
   lastSeenAt: Date;
 }
 
+export interface BikerPauseState {
+  status: string;
+  since: Date;
+  note?: string;
+}
+
 const DEFAULT_ACTIVE_USER_TTL_MS = 30 * 60 * 1000;
 
 @Injectable()
 export class DispatchStoreService {
   private readonly onlineBikers = new Map<string, OnlineBikerPresence>();
+  private readonly bikerPauseStates = new Map<string, BikerPauseState>();
   private readonly activeUsers = new Map<string, AnonymousUserDot>();
   private readonly userSockets = new Map<string, Set<string>>();
 
@@ -62,11 +71,21 @@ export class DispatchStoreService {
   }
 
   setBikerOnline(presence: OnlineBikerPresence): void {
+    this.bikerPauseStates.delete(presence.bikerId);
     this.onlineBikers.set(presence.bikerId, presence);
   }
 
-  setBikerOffline(bikerId: string): void {
+  setBikerOffline(bikerId: string, reason = 'OFFLINE', note?: string): void {
     this.onlineBikers.delete(bikerId);
+    this.bikerPauseStates.set(bikerId, {
+      status: reason,
+      since: new Date(),
+      note,
+    });
+  }
+
+  getBikerPauseState(bikerId: string): BikerPauseState | undefined {
+    return this.bikerPauseStates.get(bikerId);
   }
 
   getOnlineBiker(bikerId: string): OnlineBikerPresence | undefined {
@@ -99,6 +118,12 @@ export class DispatchStoreService {
     const existing = this.onlineBikers.get(bikerId);
     if (!existing) return;
     this.onlineBikers.set(bikerId, { ...existing, activeTripId: tripId });
+  }
+
+  updateBikerRating(bikerId: string, ratingAvg: number): void {
+    const existing = this.onlineBikers.get(bikerId);
+    if (!existing) return;
+    this.onlineBikers.set(bikerId, { ...existing, ratingAvg });
   }
 
   listOnlineBikers(): OnlineBikerPresence[] {

@@ -7,7 +7,7 @@ import {
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { DispatchGateway } from './dispatch.gateway';
-import { BatchMotionSamplesDto, GoOnlineDto } from './dto/telemetry.dto';
+import { BatchMotionSamplesDto, BikerAvailabilityReason, GoOfflineDto, GoOnlineDto } from './dto/telemetry.dto';
 import { MotionTelemetryService } from './motion-telemetry.service';
 
 @Controller()
@@ -20,15 +20,29 @@ export class DispatchController {
   @Roles(UserRole.BIKER)
   @Post('biker/online')
   @HttpCode(HttpStatus.OK)
-  goOnline(@CurrentUser() user: AuthenticatedUser, @Body() dto: GoOnlineDto) {
-    return this.motionTelemetry.goBikerOnline(user, dto);
+  async goOnline(@CurrentUser() user: AuthenticatedUser, @Body() dto: GoOnlineDto) {
+    const res = await this.motionTelemetry.goBikerOnline(user, dto);
+    this.dispatchGateway.notifyChanged(['live-map', 'overview']);
+    this.dispatchGateway.server?.to(`role:${UserRole.STUDENT}`).emit('bikes:changed', {
+      at: new Date().toISOString(),
+    });
+    return res;
   }
 
   @Roles(UserRole.BIKER)
   @Post('biker/offline')
   @HttpCode(HttpStatus.OK)
-  goOffline(@CurrentUser() user: AuthenticatedUser) {
-    return this.motionTelemetry.goBikerOffline(user.id);
+  goOffline(@CurrentUser() user: AuthenticatedUser, @Body() dto?: GoOfflineDto) {
+    const res = this.motionTelemetry.goBikerOffline(
+      user.id,
+      dto?.reason ?? BikerAvailabilityReason.OFFLINE,
+      dto?.note,
+    );
+    this.dispatchGateway.notifyChanged(['live-map', 'overview']);
+    this.dispatchGateway.server?.to(`role:${UserRole.STUDENT}`).emit('bikes:changed', {
+      at: new Date().toISOString(),
+    });
+    return res;
   }
 
   @Roles(UserRole.BIKER, UserRole.STUDENT)
@@ -64,6 +78,23 @@ export class DispatchController {
     const parsedLat = lat ? Number(lat) : 11.707;
     const parsedLng = lng ? Number(lng) : 9.367;
     return this.motionTelemetry.getNearbyAnonymizedBikes(parsedLat, parsedLng);
+  }
+
+  @Roles(UserRole.STUDENT, UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Get('campus/candidate-bikers')
+  getCandidateBikers(
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const parsedLat = lat ? Number(lat) : 11.707;
+    const parsedLng = lng ? Number(lng) : 9.367;
+    const parsedLimit = limit ? Number.parseInt(limit, 10) : 5;
+    return this.motionTelemetry.getCandidateBikersForStudent(
+      parsedLat,
+      parsedLng,
+      Number.isFinite(parsedLimit) ? parsedLimit : 5,
+    );
   }
 
   @Roles(UserRole.BIKER, UserRole.SECURITY, UserRole.SUPER_ADMIN)

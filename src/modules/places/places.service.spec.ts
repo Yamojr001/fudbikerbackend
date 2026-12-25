@@ -9,7 +9,7 @@ describe('PlacesService', () => {
     campusZone: { findMany: jest.Mock; findUnique: jest.Mock; delete: jest.Mock; update: jest.Mock };
     campusPlace: { findMany: jest.Mock; deleteMany: jest.Mock; updateMany: jest.Mock };
     zoneFare: { findUnique: jest.Mock; deleteMany: jest.Mock };
-    trip: { count: jest.Mock };
+    trip: { count: jest.Mock; findMany: jest.Mock };
     $transaction: jest.Mock;
   };
 
@@ -27,7 +27,7 @@ describe('PlacesService', () => {
         updateMany: jest.fn(),
       },
       zoneFare: { findUnique: jest.fn(), deleteMany: jest.fn() },
-      trip: { count: jest.fn() },
+      trip: { count: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
       $transaction: jest.fn((ops: Promise<unknown>[]) => Promise.all(ops)),
     };
     const auditLog = { record: jest.fn() } as unknown as AuditLogService;
@@ -56,6 +56,40 @@ describe('PlacesService', () => {
     expect(quote.appFeeKobo).toBe(FLAT_APP_FEE_KOBO);
     expect(quote.bikerNetWalletKobo).toBe(14000);
     expect(quote.feeModel).toBe('BIKER_CHARGED');
+    expect(quote.estMinutes).toBe(4);
+    expect(quote.etaSource).toBe('DEFAULT_ESTIMATE');
+  });
+
+  it('uses historical biker average trip time instead of static default when completed rides exist', async () => {
+    prisma.zoneFare.findUnique.mockResolvedValueOnce({
+      id: 'zf_2',
+      originZoneId: 'z_comp',
+      destinationZoneId: 'z_edu',
+      fareKobo: BigInt(15000),
+      estMinutes: 4,
+      updatedAt: new Date(),
+      originZone: { id: 'z_comp', code: 'COMPUTING', name: 'Faculty of Computing' },
+      destinationZone: { id: 'z_edu', code: 'EDUCATION', name: 'Faculty of Education' },
+    });
+    prisma.trip.findMany.mockResolvedValueOnce([
+      {
+        startedAt: new Date('2026-12-25T07:00:00Z'),
+        completedAt: new Date('2026-12-25T07:07:00Z'), // 7 min
+      },
+      {
+        startedAt: new Date('2026-12-25T07:10:00Z'),
+        completedAt: new Date('2026-12-25T07:19:00Z'), // 9 min
+      },
+    ]);
+
+    const quote = await service.getFareQuote({
+      originZoneId: 'z_comp',
+      destinationZoneId: 'z_edu',
+    });
+
+    expect(quote.estMinutes).toBe(8);
+    expect(quote.etaSource).toBe('BIKER_AVERAGE');
+    expect(quote.etaSampleCount).toBe(2);
   });
 
   it('snaps high-precision GPS coordinates to the nearest FUD campus place', async () => {
