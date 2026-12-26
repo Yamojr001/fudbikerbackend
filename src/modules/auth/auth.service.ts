@@ -66,6 +66,28 @@ export class AuthService {
   ): Promise<{ message: string; expiresInSeconds: number; resendAfterSeconds: number }> {
     const email = dto.email.trim().toLowerCase();
     const deviceId = dto.deviceId.trim();
+
+    // Invite-only gate security login: NO self-signup allowed
+    if (dto.intendedRole === 'GATE_SECURITY') {
+      const existing = await this.prisma.user.findUnique({
+        where: { email },
+        select: { id: true, role: true, status: true },
+      });
+      if (
+        !existing ||
+        (existing.role !== UserRole.GATE_SECURITY &&
+          existing.role !== UserRole.SECURITY &&
+          existing.role !== UserRole.SUPER_ADMIN)
+      ) {
+        throw new ForbiddenException(
+          'This email is not authorized for Gate Security. Ask FUD Security Division or Admin to add your email.',
+        );
+      }
+      if (existing.status !== UserStatus.ACTIVE) {
+        throw new ForbiddenException('Your Gate Security account is not active.');
+      }
+    }
+
     const windowStart = new Date(Date.now() - OTP_WINDOW_MINUTES * 60 * 1000);
 
     // Enforce 1-minute resend cooldown per email address
@@ -163,9 +185,25 @@ export class AuthService {
       data: { consumedAt: now },
     });
 
+    if (dto.intendedRole === 'GATE_SECURITY') {
+      const existing = await this.prisma.user.findUnique({ where: { email } });
+      if (
+        !existing ||
+        (existing.role !== UserRole.GATE_SECURITY &&
+          existing.role !== UserRole.SECURITY &&
+          existing.role !== UserRole.SUPER_ADMIN)
+      ) {
+        throw new ForbiddenException(
+          'This email is not authorized for Gate Security. Contact FUD Security Division.',
+        );
+      }
+      this.assertUserAllowed(existing);
+      return this.issueSessionTokens(existing, dto.deviceId);
+    }
+
     const user = await this.findOrCreateUser({
       email,
-      intendedRole: dto.intendedRole,
+      intendedRole: dto.intendedRole === 'BIKER' ? 'BIKER' : 'STUDENT',
     });
 
     return this.issueSessionTokens(user, dto.deviceId);
@@ -177,7 +215,7 @@ export class AuthService {
       email: verified.email,
       googleSub: verified.sub,
       fullName: verified.fullName,
-      intendedRole: dto.intendedRole,
+      intendedRole: dto.intendedRole === 'BIKER' ? 'BIKER' : 'STUDENT',
     });
 
     return this.issueSessionTokens(user, dto.deviceId);

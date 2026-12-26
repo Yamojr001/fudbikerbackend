@@ -1,10 +1,12 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import {
+  GateDirection,
   IncidentStatus,
   PaymentMethod,
   Prisma,
   TripStatus,
   UserRole,
+  UserStatus,
   VerificationStatus,
 } from '@prisma/client';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
@@ -523,6 +525,337 @@ export class AdminAnalyticsService {
         batteryPct: pt.batteryPct,
         recordedAt: pt.recordedAt,
       })),
+    };
+  }
+
+  /**
+   * Users Management directory: total users by role & status, plus searchable table.
+   */
+  async listUsers(params?: { role?: UserRole; status?: UserStatus; search?: string }) {
+    const q = params?.search?.trim();
+    const where: Prisma.UserWhereInput = {
+      ...(params?.role ? { role: params.role } : {}),
+      ...(params?.status ? { status: params.status } : {}),
+      ...(q
+        ? {
+            OR: [
+              { fullName: { contains: q } },
+              { email: { contains: q } },
+              { phone: { contains: q } },
+              { bikerProfile: { plateNumber: { contains: q } } },
+            ],
+          }
+        : {}),
+    };
+
+    const [
+      users,
+      totalUsers,
+      studentsCount,
+      bikersCount,
+      gateSecurityCount,
+      securityCount,
+      superAdminCount,
+      activeUsers,
+      suspendedUsers,
+    ] = await Promise.all([
+      this.prisma.user.findMany({
+        where,
+        select: {
+          id: true,
+          email: true,
+          fullName: true,
+          phone: true,
+          role: true,
+          status: true,
+          pinHash: true,
+          createdAt: true,
+          studentProfile: {
+            select: { faculty: true, idNumber: true, verificationStatus: true },
+          },
+          bikerProfile: {
+            select: {
+              plateNumber: true,
+              securityBadgeNo: true,
+              verificationStatus: true,
+              ratingAvg: true,
+              completedTripsCount: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 150,
+      }),
+      this.prisma.user.count(),
+      this.prisma.user.count({ where: { role: UserRole.STUDENT } }),
+      this.prisma.user.count({ where: { role: UserRole.BIKER } }),
+      this.prisma.user.count({ where: { role: UserRole.GATE_SECURITY } }),
+      this.prisma.user.count({ where: { role: UserRole.SECURITY } }),
+      this.prisma.user.count({ where: { role: UserRole.SUPER_ADMIN } }),
+      this.prisma.user.count({ where: { status: UserStatus.ACTIVE } }),
+      this.prisma.user.count({ where: { status: UserStatus.SUSPENDED } }),
+    ]);
+
+    return {
+      totals: {
+        totalUsers,
+        studentsCount,
+        bikersCount,
+        gateSecurityCount,
+        staffCount: securityCount + superAdminCount,
+        activeUsers,
+        suspendedUsers,
+      },
+      users: users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        fullName: u.fullName,
+        phone: u.phone,
+        role: u.role,
+        status: u.status,
+        hasPin: Boolean(u.pinHash),
+        createdAt: u.createdAt,
+        faculty: u.studentProfile?.faculty ?? null,
+        idNumber: u.studentProfile?.idNumber ?? null,
+        plateNumber: u.bikerProfile?.plateNumber ?? null,
+        securityBadgeNo: u.bikerProfile?.securityBadgeNo ?? null,
+        verificationStatus:
+          u.bikerProfile?.verificationStatus ?? u.studentProfile?.verificationStatus ?? null,
+        ratingAvg: u.bikerProfile ? Number(u.bikerProfile.ratingAvg) : null,
+        completedTripsCount: u.bikerProfile?.completedTripsCount ?? 0,
+      })),
+    };
+  }
+
+  /**
+   * Invite-only creation of a Gate Security Officer account by Admin or Security Division.
+   */
+  async inviteGateSecurityOfficer(
+    actor: AuthenticatedUser,
+    dto: { email: string; fullName?: string; phone?: string },
+  ) {
+    const email = dto.email.trim().toLowerCase();
+    const existing = await this.prisma.user.findUnique({ where: { email } });
+    if (existing) {
+      throw new ConflictException(`An account with ${email} already exists (${existing.role})`);
+    }
+
+    const created = await this.prisma.user.create({
+      data: {
+        email,
+        fullName: dto.fullName?.trim() || null,
+        phone: dto.phone?.trim() || null,
+        role: UserRole.GATE_SECURITY,
+        status: UserStatus.ACTIVE,
+      },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        status: true,
+        createdAt: true,
+      },
+    });
+
+    await this.auditLog.record({
+      actorUserId: actor.id,
+      targetUserId: created.id,
+      action: 'GATE_SECURITY_INVITED',
+      reason: `Authorized Gate Security officer ${email}`,
+    });
+
+    return created;
+  }
+
+  async updateUserStatus(
+    actor: AuthenticatedUser,
+    userId: string,
+    status: UserStatus,
+    reason?: string,
+  ) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    if (!user) throw new NotFoundException('User not found');
+
+    const updated = await this.prisma.user.update({
+      where: { id: userId },
+      data: { status },
+      select: { id: true, email: true, fullName: true, role: true, status: true },
+    });
+
+    if (status === UserStatus.SUSPENDED) {
+      await this.prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      this.dispatchStore.setBikerOffline(userId);
+    }
+
+    await this.auditLog.record({
+      actorUserId: actor.id,
+      targetUserId: userId,
+      action: status === UserStatus.SUSPENDED ? 'USER_SUSPENDED' : 'USER_STATUS_UPDATED',
+      reason: reason?.trim() || `Status changed to ${status}`,
+    });
+
+    return updated;
+  }
+
+  /**
+   * Rich operational Usage Analytics for FUD Bike Super Admin & Security Division.
+   */
+  async getUsageAnalytics() {
+    const now = new Date();
+    const fourteenDaysAgo = new Date(now);
+    fourteenDaysAgo.setDate(fourteenDaysAgo.getDate() - 13);
+    fourteenDaysAgo.setHours(0, 0, 0, 0);
+
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+
+    const [
+      allTripsRecent,
+      totalTrips,
+      completedTrips,
+      cancelledTrips,
+      walletTrips,
+      cashTrips,
+      grossAgg,
+      ratingAgg,
+      ratingBuckets,
+      zones,
+      gateLogsRecent,
+      gateScansToday,
+    ] = await Promise.all([
+      this.prisma.trip.findMany({
+        where: { createdAt: { gte: fourteenDaysAgo } },
+        select: {
+          status: true,
+          fareKobo: true,
+          originZoneId: true,
+          createdAt: true,
+        },
+      }),
+      this.prisma.trip.count(),
+      this.prisma.trip.count({ where: { status: TripStatus.COMPLETED } }),
+      this.prisma.trip.count({ where: { status: TripStatus.CANCELLED } }),
+      this.prisma.trip.count({
+        where: { status: TripStatus.COMPLETED, paymentMethod: PaymentMethod.WALLET },
+      }),
+      this.prisma.trip.count({
+        where: { status: TripStatus.COMPLETED, paymentMethod: PaymentMethod.CASH },
+      }),
+      this.prisma.trip.aggregate({
+        where: { status: TripStatus.COMPLETED },
+        _sum: { fareKobo: true, appFeeKobo: true },
+        _avg: { fareKobo: true },
+      }),
+      this.prisma.trip.aggregate({
+        where: { studentRating: { not: null } },
+        _avg: { studentRating: true },
+        _count: { studentRating: true },
+      }),
+      this.prisma.trip.groupBy({
+        by: ['studentRating'],
+        where: { studentRating: { not: null } },
+        _count: { _all: true },
+      }),
+      this.prisma.campusZone.findMany({ select: { id: true, name: true } }),
+      this.prisma.bikerGateLog.findMany({
+        where: { scannedAt: { gte: fourteenDaysAgo } },
+        select: { direction: true, scannedAt: true, bikerUserId: true },
+        orderBy: { scannedAt: 'desc' },
+      }),
+      this.prisma.bikerGateLog.count({ where: { scannedAt: { gte: startOfToday } } }),
+    ]);
+
+    const zoneNameById = new Map(zones.map((z) => [z.id, z.name]));
+
+    const dailyMap = new Map<
+      string,
+      { date: string; trips: number; completed: number; grossKobo: number; gateScans: number }
+    >();
+    for (let i = 0; i < 14; i++) {
+      const d = new Date(fourteenDaysAgo);
+      d.setDate(fourteenDaysAgo.getDate() + i);
+      const key = d.toISOString().slice(0, 10);
+      dailyMap.set(key, { date: key, trips: 0, completed: 0, grossKobo: 0, gateScans: 0 });
+    }
+
+    const hourlyCounts = Array.from({ length: 24 }, (_, hour) => ({ hour, trips: 0 }));
+    const zoneCounts = new Map<string, number>();
+
+    for (const t of allTripsRecent) {
+      const key = t.createdAt.toISOString().slice(0, 10);
+      const bucket = dailyMap.get(key);
+      if (bucket) {
+        bucket.trips += 1;
+        if (t.status === TripStatus.COMPLETED) {
+          bucket.completed += 1;
+          bucket.grossKobo += Number(t.fareKobo);
+        }
+      }
+      hourlyCounts[t.createdAt.getHours()].trips += 1;
+      zoneCounts.set(t.originZoneId, (zoneCounts.get(t.originZoneId) ?? 0) + 1);
+    }
+
+    const seenBikers = new Set<string>();
+    let currentlyInsideCampus = 0;
+    for (const log of gateLogsRecent) {
+      const key = log.scannedAt.toISOString().slice(0, 10);
+      const bucket = dailyMap.get(key);
+      if (bucket) bucket.gateScans += 1;
+      if (!seenBikers.has(log.bikerUserId)) {
+        seenBikers.add(log.bikerUserId);
+        if (log.direction === GateDirection.ENTRY) currentlyInsideCampus += 1;
+      }
+    }
+
+    const topZones = Array.from(zoneCounts.entries())
+      .map(([zoneId, trips]) => ({
+        zoneId,
+        zoneName: zoneNameById.get(zoneId) ?? 'Campus Zone',
+        trips,
+      }))
+      .sort((a, b) => b.trips - a.trips)
+      .slice(0, 8);
+
+    const ratingDistMap = new Map(
+      ratingBuckets.map((b) => [b.studentRating ?? 0, b._count._all]),
+    );
+    const ratingDistribution = [5, 4, 3, 2, 1].map((stars) => ({
+      stars,
+      count: ratingDistMap.get(stars) ?? 0,
+    }));
+
+    const paymentTotal = walletTrips + cashTrips;
+    const completionRatePct =
+      totalTrips > 0 ? Math.round((completedTrips / totalTrips) * 1000) / 10 : 0;
+
+    return {
+      kpis: {
+        totalTrips,
+        completedTrips,
+        cancelledTrips,
+        completionRatePct,
+        totalGrossVolumeKobo: Number(grossAgg._sum.fareKobo ?? 0n),
+        totalAppFeesKobo: Number(grossAgg._sum.appFeeKobo ?? 0n),
+        avgFareKobo: Math.round(Number(grossAgg._avg.fareKobo ?? 0)),
+        walletTrips,
+        cashTrips,
+        walletSharePct:
+          paymentTotal > 0 ? Math.round((walletTrips / paymentTotal) * 1000) / 10 : 0,
+        cashSharePct: paymentTotal > 0 ? Math.round((cashTrips / paymentTotal) * 1000) / 10 : 0,
+        avgRiderRating: Number((ratingAgg._avg.studentRating ?? 5).toFixed(2)),
+        ratedTripsCount: ratingAgg._count.studentRating,
+        gateScansToday,
+        currentlyInsideCampus,
+      },
+      dailyTrend: Array.from(dailyMap.values()),
+      hourlyPeak: hourlyCounts,
+      topZones,
+      ratingDistribution,
     };
   }
 }

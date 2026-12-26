@@ -10,6 +10,7 @@ import {
 } from 'class-validator';
 
 export type SelfSignupRole = 'STUDENT' | 'BIKER';
+export type LoginIntendedRole = 'STUDENT' | 'BIKER' | 'GATE_SECURITY';
 
 export class RequestEmailOtpDto {
   @IsEmail()
@@ -20,6 +21,10 @@ export class RequestEmailOtpDto {
   @MinLength(4)
   @MaxLength(128)
   deviceId: string;
+
+  @IsOptional()
+  @IsIn(['STUDENT', 'BIKER', 'GATE_SECURITY'])
+  intendedRole?: LoginIntendedRole;
 }
 
 export class VerifyEmailOtpDto {
@@ -38,8 +43,8 @@ export class VerifyEmailOtpDto {
   deviceId: string;
 
   @IsOptional()
-  @IsIn(['STUDENT', 'BIKER'])
-  intendedRole?: SelfSignupRole;
+  @IsIn(['STUDENT', 'BIKER', 'GATE_SECURITY'])
+  intendedRole?: LoginIntendedRole;
 }
 
 export class GoogleAuthDto {
@@ -54,8 +59,8 @@ export class GoogleAuthDto {
   deviceId?: string;
 
   @IsOptional()
-  @IsIn(['STUDENT', 'BIKER'])
-  intendedRole?: SelfSignupRole;
+  @IsIn(['STUDENT', 'BIKER', 'GATE_SECURITY'])
+  intendedRole?: LoginIntendedRole;
 }
 
 export class RefreshTokenDto {

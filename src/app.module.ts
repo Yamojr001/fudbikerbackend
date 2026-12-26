@@ -11,6 +11,7 @@ import { AdminAnalyticsModule } from './modules/admin/admin-analytics.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { DispatchModule } from './modules/dispatch/dispatch.module';
 import { FilesModule } from './modules/files/files.module';
+import { GateQrModule } from './modules/gate-qr/gate-qr.module';
 import { LedgerModule } from './modules/ledger/ledger.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { PlacesModule } from './modules/places/places.module';
@@ -44,6 +45,7 @@ import { PrismaModule } from './prisma/prisma.module';
     PlacesModule,
     TripsModule,
     SafetyModule,
+    GateQrModule,
     AdminAnalyticsModule,
   ],
   controllers: [HealthController],

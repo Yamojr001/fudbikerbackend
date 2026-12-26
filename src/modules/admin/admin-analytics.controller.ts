@@ -1,9 +1,38 @@
-import { Controller, Get, Param, Query, Req } from '@nestjs/common';
-import { PaymentMethod, TripStatus, UserRole } from '@prisma/client';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
+import { PaymentMethod, TripStatus, UserRole, UserStatus } from '@prisma/client';
+import { IsEmail, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Request } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { AdminAnalyticsService } from './admin-analytics.service';
+
+class InviteGateOfficerDto {
+  @IsEmail()
+  @MaxLength(191)
+  email: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(2)
+  @MaxLength(160)
+  fullName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MinLength(10)
+  @MaxLength(32)
+  phone?: string;
+}
+
+class UpdateUserStatusDto {
+  @IsEnum(UserStatus)
+  status: UserStatus;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  reason?: string;
+}
 
 @Controller('admin')
 export class AdminAnalyticsController {
@@ -13,6 +42,49 @@ export class AdminAnalyticsController {
   @Get('overview')
   getOverview() {
     return this.analytics.getOverview();
+  }
+
+  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Get('usage-analytics')
+  getUsageAnalytics() {
+    return this.analytics.getUsageAnalytics();
+  }
+
+  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Get('users')
+  listUsers(
+    @Query('role') role?: string,
+    @Query('status') status?: string,
+    @Query('search') search?: string,
+  ) {
+    const validRole =
+      role && Object.values(UserRole).includes(role as UserRole)
+        ? (role as UserRole)
+        : undefined;
+    const validStatus =
+      status && Object.values(UserStatus).includes(status as UserStatus)
+        ? (status as UserStatus)
+        : undefined;
+    return this.analytics.listUsers({ role: validRole, status: validStatus, search });
+  }
+
+  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Post('users/gate-security')
+  inviteGateSecurityOfficer(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: InviteGateOfficerDto,
+  ) {
+    return this.analytics.inviteGateSecurityOfficer(actor, dto);
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
+  @Patch('users/:userId/status')
+  updateUserStatus(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('userId') userId: string,
+    @Body() dto: UpdateUserStatusDto,
+  ) {
+    return this.analytics.updateUserStatus(actor, userId, dto.status, dto.reason);
   }
 
   @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)

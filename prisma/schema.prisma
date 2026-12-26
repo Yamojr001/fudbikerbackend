@@ -11,8 +11,20 @@ datasource db {
 enum UserRole {
   STUDENT
   BIKER
+  GATE_SECURITY
   SECURITY
   SUPER_ADMIN
+}
+
+enum QrTagStatus {
+  UNASSIGNED
+  ASSIGNED
+  REVOKED
+}
+
+enum GateDirection {
+  ENTRY
+  EXIT
 }
 
 enum UserStatus {
@@ -137,6 +149,9 @@ model User {
   bikerTrips      Trip[]              @relation("BikerTrips")
   motionLogs      MotionTelemetryLog[]
   incidentsFiled  Incident[]          @relation("IncidentReporter")
+  bikerQrTags     BikerQrTag[]        @relation("BikerQrOwner")
+  bikerGateLogs   BikerGateLog[]      @relation("GateLogBiker")
+  scannedGateLogs BikerGateLog[]      @relation("GateLogScanner")
 
   @@index([role, status], map: "idx_users_role_status")
   @@map("users")
@@ -497,4 +512,45 @@ model Incident {
   @@index([status, createdAt], map: "idx_incidents_status_created")
   @@index([tripId], map: "idx_incidents_trip_id")
   @@map("incidents")
+}
+
+/// Physical QR sticker tags printed by FUD Security and linked to verified campus motorcycles.
+model BikerQrTag {
+  id               String      @id @default(cuid()) @db.VarChar(64)
+  code             String      @unique @db.VarChar(32)
+  qrToken          String      @unique @map("qr_token") @db.VarChar(96)
+  status           QrTagStatus @default(UNASSIGNED)
+  bikerUserId      String?     @map("biker_user_id") @db.VarChar(64)
+  assignedByUserId String?     @map("assigned_by_user_id") @db.VarChar(64)
+  assignedAt       DateTime?   @map("assigned_at")
+  revokedReason    String?     @map("revoked_reason") @db.VarChar(255)
+  createdByUserId  String?     @map("created_by_user_id") @db.VarChar(64)
+  createdAt        DateTime    @default(now()) @map("created_at")
+
+  biker    User?          @relation("BikerQrOwner", fields: [bikerUserId], references: [id], onDelete: SetNull)
+  gateLogs BikerGateLog[]
+
+  @@index([status, createdAt], map: "idx_biker_qr_tags_status_created")
+  @@index([bikerUserId], map: "idx_biker_qr_tags_biker")
+  @@map("biker_qr_tags")
+}
+
+/// Append-only campus gate entry/exit log scanned by Gate Security officers.
+model BikerGateLog {
+  id              String        @id @default(cuid()) @db.VarChar(64)
+  qrTagId         String        @map("qr_tag_id") @db.VarChar(64)
+  bikerUserId     String        @map("biker_user_id") @db.VarChar(64)
+  direction       GateDirection
+  gateName        String        @map("gate_name") @db.VarChar(80)
+  scannedByUserId String        @map("scanned_by_user_id") @db.VarChar(64)
+  note            String?       @db.VarChar(255)
+  scannedAt       DateTime      @default(now()) @map("scanned_at")
+
+  qrTag     BikerQrTag @relation(fields: [qrTagId], references: [id], onDelete: Restrict)
+  biker     User       @relation("GateLogBiker", fields: [bikerUserId], references: [id], onDelete: Restrict)
+  scannedBy User       @relation("GateLogScanner", fields: [scannedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([bikerUserId, scannedAt], map: "idx_biker_gate_logs_biker_time")
+  @@index([scannedAt], map: "idx_biker_gate_logs_time")
+  @@map("biker_gate_logs")
 }
