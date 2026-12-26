@@ -433,6 +433,8 @@ model Trip {
   cancelReason       String?       @map("cancel_reason") @db.VarChar(255)
   studentRating      Int?          @map("student_rating")
   studentRatingNote  String?       @map("student_rating_note") @db.VarChar(300)
+  bikerRating        Int?          @map("biker_rating")
+  bikerRatingNote    String?       @map("biker_rating_note") @db.VarChar(300)
   createdAt          DateTime      @default(now()) @map("created_at")
   updatedAt          DateTime      @updatedAt @map("updated_at")
 

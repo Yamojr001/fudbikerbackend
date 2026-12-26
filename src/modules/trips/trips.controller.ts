@@ -103,7 +103,7 @@ export class TripsController {
     return this.tripsService.cancelTrip(user, tripId, dto);
   }
 
-  @Roles(UserRole.STUDENT)
+  @Roles(UserRole.STUDENT, UserRole.BIKER)
   @Post(':tripId/rate')
   @HttpCode(HttpStatus.OK)
   rateTrip(

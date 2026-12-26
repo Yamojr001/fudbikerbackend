@@ -538,9 +538,28 @@ export class TripsService implements OnModuleDestroy {
     return this.serializeTripForRole(updated, user.role);
   }
 
-  async rateTrip(student: AuthenticatedUser, tripId: string, dto: RateTripDto) {
+  async rateTrip(actor: AuthenticatedUser, tripId: string, dto: RateTripDto) {
+    if (actor.role === UserRole.BIKER) {
+      const trip = await this.prisma.trip.findFirst({
+        where: { id: tripId, bikerId: actor.id, status: TripStatus.COMPLETED },
+      });
+      if (!trip) {
+        throw new NotFoundException('Completed trip not found');
+      }
+
+      await this.prisma.trip.update({
+        where: { id: trip.id },
+        data: {
+          bikerRating: dto.rating,
+          bikerRatingNote: dto.note?.trim() ?? null,
+        },
+      });
+
+      return { rated: true, target: 'PASSENGER', rating: dto.rating };
+    }
+
     const trip = await this.prisma.trip.findFirst({
-      where: { id: tripId, studentId: student.id, status: TripStatus.COMPLETED },
+      where: { id: tripId, studentId: actor.id, status: TripStatus.COMPLETED },
     });
     if (!trip || !trip.bikerId) {
       throw new NotFoundException('Completed trip not found');
@@ -567,7 +586,7 @@ export class TripsService implements OnModuleDestroy {
       this.dispatchStore.updateBikerRating(trip.bikerId, agg._avg.studentRating);
     }
 
-    return { rated: true, rating: dto.rating };
+    return { rated: true, target: 'RIDER', rating: dto.rating };
   }
 
   async getHistory(user: AuthenticatedUser) {
@@ -577,6 +596,9 @@ export class TripsService implements OnModuleDestroy {
     const trips = await this.prisma.trip.findMany({
       where,
       include: {
+        student: {
+          select: { fullName: true },
+        },
         biker: {
           select: {
             fullName: true,
@@ -590,6 +612,7 @@ export class TripsService implements OnModuleDestroy {
 
     return trips.map((t) => ({
       ...this.serializeTripForRole(t, user.role),
+      studentName: t.student?.fullName ?? null,
       bikerName: t.biker?.fullName ?? null,
       bikerPlate: t.biker?.bikerProfile?.plateNumber ?? null,
     }));
@@ -814,6 +837,7 @@ export class TripsService implements OnModuleDestroy {
       cancelledAt: trip.cancelledAt,
       cancelReason: trip.cancelReason,
       studentRating: trip.studentRating,
+      bikerRating: trip.bikerRating,
       createdAt: trip.createdAt,
     };
   }
