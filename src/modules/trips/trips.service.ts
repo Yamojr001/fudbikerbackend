@@ -27,7 +27,7 @@ import {
 } from '../ledger/ledger.constants';
 import { LedgerService } from '../ledger/ledger.service';
 import { PlacesService } from '../places/places.service';
-import { CancelTripDto, CreateTripDto, RateTripDto } from './dto/trips.dto';
+import { CancelTripDto, CreateTripDto, RateTripDto, RemindBikerDto } from './dto/trips.dto';
 
 const ACTIVE_TRIP_STATUSES: TripStatus[] = [
   TripStatus.REQUESTED,
@@ -39,12 +39,14 @@ const ACTIVE_TRIP_STATUSES: TripStatus[] = [
 
 const OFFER_CASCADE_MS = 15_000;
 const MATCHING_TIMEOUT_MS = 180_000;
+const BIKER_REMINDER_COOLDOWN_MS = 30_000;
 
 @Injectable()
 export class TripsService implements OnModuleDestroy {
   private readonly declinedBikersByTrip = new Map<string, Set<string>>();
   private readonly offerCascadeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly matchingTimeoutTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly lastBikerReminderByTrip = new Map<string, number>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -839,6 +841,59 @@ export class TripsService implements OnModuleDestroy {
       studentRating: trip.studentRating,
       bikerRating: trip.bikerRating,
       createdAt: trip.createdAt,
+    };
+  }
+
+  async remindBiker(student: AuthenticatedUser, tripId: string, dto?: RemindBikerDto) {
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: tripId },
+      include: {
+        student: { select: { id: true, fullName: true, phone: true } },
+      },
+    });
+    if (!trip) {
+      throw new NotFoundException('Trip not found');
+    }
+    if (trip.studentId !== student.id) {
+      throw new ForbiddenException('You can only remind the biker on your own active trip');
+    }
+    if (!trip.bikerId) {
+      throw new BadRequestException('No biker has been assigned to this ride yet.');
+    }
+    if (trip.status !== TripStatus.ASSIGNED && trip.status !== TripStatus.ARRIVED) {
+      throw new BadRequestException(
+        'Reminders can only be sent while your biker is on the way or waiting at pickup.',
+      );
+    }
+
+    const now = Date.now();
+    const lastSentAt = this.lastBikerReminderByTrip.get(trip.id) ?? 0;
+    const elapsedMs = now - lastSentAt;
+    if (elapsedMs < BIKER_REMINDER_COOLDOWN_MS) {
+      const waitSeconds = Math.ceil((BIKER_REMINDER_COOLDOWN_MS - elapsedMs) / 1000);
+      throw new BadRequestException(
+        `Reminder already sent. Please wait ${waitSeconds}s before sending another.`,
+      );
+    }
+
+    this.lastBikerReminderByTrip.set(trip.id, now);
+    const studentName = trip.student?.fullName?.trim() || 'Your passenger';
+    const note =
+      dto?.message?.trim() ||
+      `${studentName} is waiting at ${trip.pickupLabel} and sent you a reminder.`;
+
+    this.dispatchGateway.emitToUser(trip.bikerId, 'trip:biker_reminder', {
+      tripId: trip.id,
+      studentName,
+      pickupLabel: trip.pickupLabel,
+      message: note,
+      remindedAt: new Date(now).toISOString(),
+    });
+
+    return {
+      reminded: true,
+      cooldownSeconds: Math.floor(BIKER_REMINDER_COOLDOWN_MS / 1000),
+      message: 'Reminder sent to your biker.',
     };
   }
 }

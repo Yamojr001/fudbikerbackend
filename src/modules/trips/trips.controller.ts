@@ -19,6 +19,7 @@ import {
   CancelTripDto,
   CreateTripDto,
   RateTripDto,
+  RemindBikerDto,
   VerifyPinDto,
 } from './dto/trips.dto';
 import { TripsService } from './trips.service';
@@ -112,5 +113,17 @@ export class TripsController {
     @Body() dto: RateTripDto,
   ) {
     return this.tripsService.rateTrip(user, tripId, dto);
+  }
+
+  @Roles(UserRole.STUDENT)
+  @Throttle({ default: { limit: 6, ttl: 60_000 } })
+  @Post(':tripId/remind-biker')
+  @HttpCode(HttpStatus.OK)
+  remindBiker(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('tripId') tripId: string,
+    @Body() dto: RemindBikerDto,
+  ) {
+    return this.tripsService.remindBiker(user, tripId, dto);
   }
 }

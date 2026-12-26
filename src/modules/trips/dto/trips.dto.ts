@@ -98,3 +98,10 @@ export class RateTripDto {
   @MaxLength(300)
   note?: string;
 }
+
+export class RemindBikerDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(160)
+  message?: string;
+}
