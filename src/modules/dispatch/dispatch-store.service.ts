@@ -1,10 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { MotionState } from '@prisma/client';
+import { MotionState, VehicleType } from '@prisma/client';
 import { haversineDistanceMeters } from '../../common/utils/geo.util';
 
 export interface OnlineBikerPresence {
   bikerId: string;
   fullName: string;
+  vehicleType?: VehicleType;
   plateNumber: string;
   securityBadgeNo?: string | null;
   ratingAvg: number;
@@ -202,15 +203,27 @@ export class DispatchStoreService {
   findNearestAvailableBikers(
     pickupLat: number,
     pickupLng: number,
-    options?: { excludeBikerIds?: Set<string>; maxDistanceMeters?: number; limit?: number },
+    options?: {
+      excludeBikerIds?: Set<string>;
+      maxDistanceMeters?: number;
+      limit?: number;
+      vehicleType?: VehicleType;
+    },
   ): Array<OnlineBikerPresence & { distanceMeters: number }> {
     // 20 km radius covers FUD campus AND surrounding Dutse off-campus student residences
     const maxDist = options?.maxDistanceMeters ?? 20_000;
     const limit = options?.limit ?? 5;
     const excluded = options?.excludeBikerIds ?? new Set<string>();
+    const requestedVehicle = options?.vehicleType;
 
     return Array.from(this.onlineBikers.values())
-      .filter((b) => !b.activeTripId && !excluded.has(b.bikerId))
+      .filter((b) => {
+        if (b.activeTripId || excluded.has(b.bikerId)) return false;
+        if (requestedVehicle && (b.vehicleType ?? VehicleType.MOTORCYCLE) !== requestedVehicle) {
+          return false;
+        }
+        return true;
+      })
       .map((b) => ({
         ...b,
         distanceMeters: haversineDistanceMeters(pickupLat, pickupLng, b.lat, b.lng),

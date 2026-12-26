@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { UserRole, UserStatus, VerificationStatus } from '@prisma/client';
+import { UserRole, UserStatus, VehicleType, VerificationStatus } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DispatchGateway } from '../dispatch/dispatch.gateway';
@@ -161,6 +161,7 @@ export class VerificationService {
         return tx.bikerProfile.upsert({
           where: { userId },
           update: {
+            vehicleType: dto.vehicleType ?? VehicleType.MOTORCYCLE,
             plateNumber: normalizedPlate,
             ninNumber: dto.ninNumber.trim(),
             ninPhotoKey: dto.ninPhotoKey,
@@ -171,6 +172,7 @@ export class VerificationService {
           },
           create: {
             userId,
+            vehicleType: dto.vehicleType ?? VehicleType.MOTORCYCLE,
             plateNumber: normalizedPlate,
             ninNumber: dto.ninNumber.trim(),
             ninPhotoKey: dto.ninPhotoKey,

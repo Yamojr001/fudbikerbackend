@@ -13,6 +13,7 @@ import {
   TripStatus,
   UserRole,
   UserStatus,
+  VehicleType,
   VerificationStatus,
 } from '@prisma/client';
 import * as crypto from 'crypto';
@@ -156,6 +157,7 @@ export class TripsService implements OnModuleDestroy {
         appFeeKobo: APP_FEE_KOBO,
         estMinutes: quote.estMinutes,
         paymentMethod: dto.paymentMethod,
+        vehicleType: dto.vehicleType ?? VehicleType.MOTORCYCLE,
         status: TripStatus.MATCHING,
         pinCode,
         shareToken,
@@ -766,17 +768,20 @@ export class TripsService implements OnModuleDestroy {
     exclude?: Set<string>,
     preferredBikerId?: string,
   ): string[] {
+    const requestedVehicle = trip.vehicleType ?? VehicleType.MOTORCYCLE;
     const preferred = preferredBikerId
       ? this.dispatchStore.getOnlineBiker(preferredBikerId)
       : undefined;
 
     const candidates =
-      preferred && !exclude?.has(preferred.bikerId)
+      preferred &&
+      !exclude?.has(preferred.bikerId) &&
+      (preferred.vehicleType ?? VehicleType.MOTORCYCLE) === requestedVehicle
         ? [preferred]
         : this.dispatchStore.findNearestAvailableBikers(
             Number(trip.pickupLat),
             Number(trip.pickupLng),
-            { excludeBikerIds: exclude, limit: 3 },
+            { excludeBikerIds: exclude, limit: 3, vehicleType: requestedVehicle },
           );
 
     const fareKobo = Number(trip.fareKobo);
@@ -802,6 +807,7 @@ export class TripsService implements OnModuleDestroy {
         appFeeKobo,
         bikerNetWalletKobo: fareKobo - appFeeKobo,
         paymentMethod: trip.paymentMethod,
+        vehicleType: requestedVehicle,
         offerExpiresInSeconds: 15,
       });
     }
@@ -829,6 +835,7 @@ export class TripsService implements OnModuleDestroy {
       bikerNetWalletKobo: fareKobo - appFeeKobo,
       estMinutes: trip.estMinutes,
       paymentMethod: trip.paymentMethod,
+      vehicleType: trip.vehicleType ?? VehicleType.MOTORCYCLE,
       // Security: 4-digit PIN is strictly visible ONLY to the Student — never sent to Bikers
       ...(role === UserRole.STUDENT ? { pinCode: trip.pinCode, shareToken: trip.shareToken } : {}),
       matchedAt: trip.matchedAt,

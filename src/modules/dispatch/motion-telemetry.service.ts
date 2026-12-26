@@ -1,5 +1,5 @@
 import { ForbiddenException, Injectable } from '@nestjs/common';
-import { MotionState, TelemetrySource, TripStatus, UserRole, UserStatus, VerificationStatus } from '@prisma/client';
+import { MotionState, TelemetrySource, TripStatus, UserRole, UserStatus, VehicleType, VerificationStatus } from '@prisma/client';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { haversineDistanceMeters } from '../../common/utils/geo.util';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -66,6 +66,7 @@ export class MotionTelemetryService {
     this.dispatchStore.setBikerOnline({
       bikerId: user.id,
       fullName: user.fullName ?? 'Verified Biker',
+      vehicleType: profile.vehicleType ?? VehicleType.MOTORCYCLE,
       plateNumber: profile.plateNumber ?? 'UNASSIGNED',
       securityBadgeNo: profile.securityBadgeNo ?? null,
       ratingAvg: Number(profile.ratingAvg),
@@ -348,11 +349,12 @@ export class MotionTelemetryService {
     };
   }
 
-  getNearbyAnonymizedBikes(lat: number, lng: number) {
+  getNearbyAnonymizedBikes(lat: number, lng: number, vehicleType?: VehicleType) {
     // 15 km radius allows off-campus students in Dutse to view available FUD campus bikers
     const bikes = this.dispatchStore.findNearestAvailableBikers(lat, lng, {
       maxDistanceMeters: 15_000,
       limit: 25,
+      vehicleType,
     });
 
     return {
@@ -362,6 +364,7 @@ export class MotionTelemetryService {
         lng: b.lng,
         headingDeg: b.headingDeg,
         motionState: b.motionState,
+        vehicleType: b.vehicleType ?? VehicleType.MOTORCYCLE,
         distanceMeters: Math.round(b.distanceMeters),
       })),
     };
@@ -373,9 +376,16 @@ export class MotionTelemetryService {
    * - Bikers currently finishing an IN_PROGRESS drop-off near the student's pickup soon.
    * Sorted by ETA ascending, then rider rating descending, then distance ascending.
    */
-  async getCandidateBikersForStudent(pickupLat: number, pickupLng: number, limit = 5) {
+  async getCandidateBikersForStudent(
+    pickupLat: number,
+    pickupLng: number,
+    limit = 5,
+    vehicleType?: VehicleType,
+  ) {
     const safeLimit = Math.max(1, Math.min(10, limit));
-    const online = this.dispatchStore.listOnlineBikers();
+    const online = this.dispatchStore
+      .listOnlineBikers()
+      .filter((b) => !vehicleType || (b.vehicleType ?? VehicleType.MOTORCYCLE) === vehicleType);
     if (online.length === 0) {
       return { count: 0, riders: [] };
     }
@@ -404,6 +414,7 @@ export class MotionTelemetryService {
     type CandidateRider = {
       bikerId: string;
       fullName: string;
+      vehicleType: VehicleType;
       plateNumber: string;
       securityBadgeNo: string | null;
       ratingAvg: number;
@@ -471,6 +482,7 @@ export class MotionTelemetryService {
         candidates.push({
           bikerId: biker.bikerId,
           fullName: biker.fullName,
+          vehicleType: biker.vehicleType ?? VehicleType.MOTORCYCLE,
           plateNumber: biker.plateNumber,
           securityBadgeNo: biker.securityBadgeNo ?? null,
           ratingAvg: Number(biker.ratingAvg.toFixed(2)),
@@ -500,6 +512,7 @@ export class MotionTelemetryService {
           candidates.push({
             bikerId: biker.bikerId,
             fullName: biker.fullName,
+            vehicleType: biker.vehicleType ?? VehicleType.MOTORCYCLE,
             plateNumber: biker.plateNumber,
             securityBadgeNo: biker.securityBadgeNo ?? null,
             ratingAvg: Number(biker.ratingAvg.toFixed(2)),

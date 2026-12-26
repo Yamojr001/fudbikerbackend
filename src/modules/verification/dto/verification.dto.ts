@@ -1,4 +1,4 @@
-import { PaymentMethod, StudentIdType } from '@prisma/client';
+import { PaymentMethod, StudentIdType, VehicleType } from '@prisma/client';
 import {
   IsBoolean,
   IsEnum,
@@ -68,6 +68,10 @@ export class CreateTrustedContactDto {
 }
 
 export class SubmitBikerVerificationDto {
+  @IsOptional()
+  @IsEnum(VehicleType)
+  vehicleType?: VehicleType;
+
   @IsString()
   @MinLength(2)
   @MaxLength(160)

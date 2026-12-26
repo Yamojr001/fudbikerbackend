@@ -27,6 +27,11 @@ enum GateDirection {
   EXIT
 }
 
+enum VehicleType {
+  MOTORCYCLE
+  TRICYCLE
+}
+
 enum UserStatus {
   PENDING
   ACTIVE
@@ -212,6 +217,7 @@ model StudentProfile {
 
 model BikerProfile {
   userId              String             @id @map("user_id") @db.VarChar(64)
+  vehicleType         VehicleType        @default(MOTORCYCLE) @map("vehicle_type")
   plateNumber         String?            @unique @map("plate_number") @db.VarChar(32)
   securityBadgeNo     String?            @unique @map("security_badge_no") @db.VarChar(64)
   ninNumber           String?            @unique @map("nin_number") @db.VarChar(32)
@@ -436,6 +442,7 @@ model Trip {
   appFeeKobo         BigInt        @default(1000) @map("app_fee_kobo") @db.BigInt
   estMinutes         Int           @default(4) @map("est_minutes")
   paymentMethod      PaymentMethod @default(WALLET) @map("payment_method")
+  vehicleType        VehicleType   @default(MOTORCYCLE) @map("vehicle_type")
   status             TripStatus    @default(MATCHING)
   pinCode            String        @map("pin_code") @db.VarChar(4)
   shareToken         String        @unique @map("share_token") @db.VarChar(64)

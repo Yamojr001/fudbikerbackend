@@ -1,4 +1,4 @@
-import { PaymentMethod } from '@prisma/client';
+import { PaymentMethod, VehicleType } from '@prisma/client';
 import {
   IsEnum,
   IsInt,
@@ -66,6 +66,10 @@ export class CreateTripDto {
 
   @IsEnum(PaymentMethod)
   paymentMethod: PaymentMethod;
+
+  @IsOptional()
+  @IsEnum(VehicleType)
+  vehicleType?: VehicleType;
 
   @IsOptional()
   @IsString()

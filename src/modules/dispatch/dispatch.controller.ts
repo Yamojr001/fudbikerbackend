@@ -1,5 +1,5 @@
 import { Body, Controller, Get, HttpCode, HttpStatus, Post, Query } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { UserRole, VehicleType } from '@prisma/client';
 import {
   AuthenticatedUser,
   CurrentUser,
@@ -74,10 +74,18 @@ export class DispatchController {
 
   @Public()
   @Get('campus/nearby-bikes')
-  getNearbyBikes(@Query('lat') lat?: string, @Query('lng') lng?: string) {
+  getNearbyBikes(
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('vehicleType') vehicleType?: string,
+  ) {
     const parsedLat = lat ? Number(lat) : 11.707;
     const parsedLng = lng ? Number(lng) : 9.367;
-    return this.motionTelemetry.getNearbyAnonymizedBikes(parsedLat, parsedLng);
+    const parsedVehicle =
+      vehicleType === VehicleType.MOTORCYCLE || vehicleType === VehicleType.TRICYCLE
+        ? (vehicleType as VehicleType)
+        : undefined;
+    return this.motionTelemetry.getNearbyAnonymizedBikes(parsedLat, parsedLng, parsedVehicle);
   }
 
   @Roles(UserRole.STUDENT, UserRole.SECURITY, UserRole.SUPER_ADMIN)
@@ -86,14 +94,20 @@ export class DispatchController {
     @Query('lat') lat?: string,
     @Query('lng') lng?: string,
     @Query('limit') limit?: string,
+    @Query('vehicleType') vehicleType?: string,
   ) {
     const parsedLat = lat ? Number(lat) : 11.707;
     const parsedLng = lng ? Number(lng) : 9.367;
     const parsedLimit = limit ? Number.parseInt(limit, 10) : 5;
+    const parsedVehicle =
+      vehicleType === VehicleType.MOTORCYCLE || vehicleType === VehicleType.TRICYCLE
+        ? (vehicleType as VehicleType)
+        : undefined;
     return this.motionTelemetry.getCandidateBikersForStudent(
       parsedLat,
       parsedLng,
       Number.isFinite(parsedLimit) ? parsedLimit : 5,
+      parsedVehicle,
     );
   }
 
