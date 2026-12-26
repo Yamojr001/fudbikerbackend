@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   GateDirection,
   IncidentStatus,
@@ -632,9 +637,16 @@ export class AdminAnalyticsService {
    */
   async inviteGateSecurityOfficer(
     actor: AuthenticatedUser,
-    dto: { email: string; fullName?: string; phone?: string },
+    dto: { email: string; fullName?: string; phone?: string; role?: 'GATE_SECURITY' | 'SECURITY' },
   ) {
     const email = dto.email.trim().toLowerCase();
+    const targetRole =
+      dto.role === UserRole.SECURITY ? UserRole.SECURITY : UserRole.GATE_SECURITY;
+
+    if (targetRole === UserRole.SECURITY && actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Super Admin can authorize Security Division accounts.');
+    }
+
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
       throw new ConflictException(`An account with ${email} already exists (${existing.role})`);
@@ -645,7 +657,7 @@ export class AdminAnalyticsService {
         email,
         fullName: dto.fullName?.trim() || null,
         phone: dto.phone?.trim() || null,
-        role: UserRole.GATE_SECURITY,
+        role: targetRole,
         status: UserStatus.ACTIVE,
       },
       select: {
@@ -662,11 +674,52 @@ export class AdminAnalyticsService {
     await this.auditLog.record({
       actorUserId: actor.id,
       targetUserId: created.id,
-      action: 'GATE_SECURITY_INVITED',
-      reason: `Authorized Gate Security officer ${email}`,
+      action: targetRole === UserRole.SECURITY ? 'SECURITY_ADMIN_INVITED' : 'GATE_SECURITY_INVITED',
+      reason: `Authorized ${targetRole === UserRole.SECURITY ? 'Security Division' : 'Gate Security'} account ${email}`,
     });
 
     return created;
+  }
+
+  async updateOwnAdminEmail(actor: AuthenticatedUser, rawNewEmail: string) {
+    const newEmail = rawNewEmail.trim().toLowerCase();
+    const current = await this.prisma.user.findUnique({
+      where: { id: actor.id },
+      select: { id: true, email: true, role: true },
+    });
+    if (!current) {
+      throw new NotFoundException('Account not found');
+    }
+    if (current.email.toLowerCase() === newEmail) {
+      throw new ConflictException('New email is the same as your current email');
+    }
+
+    const taken = await this.prisma.user.findUnique({ where: { email: newEmail } });
+    if (taken) {
+      throw new ConflictException(`Email ${newEmail} is already in use by another account`);
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: actor.id },
+      data: { email: newEmail },
+      select: {
+        id: true,
+        email: true,
+        fullName: true,
+        phone: true,
+        role: true,
+        status: true,
+      },
+    });
+
+    await this.auditLog.record({
+      actorUserId: actor.id,
+      targetUserId: actor.id,
+      action: 'ADMIN_EMAIL_CHANGED',
+      reason: `Changed ${current.role} login email from ${current.email} to ${newEmail}`,
+    });
+
+    return updated;
   }
 
   async updateUserStatus(

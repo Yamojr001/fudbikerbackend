@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { PaymentMethod, TripStatus, UserRole, UserStatus } from '@prisma/client';
-import { IsEmail, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsEnum, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { Request } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -10,6 +10,10 @@ class InviteGateOfficerDto {
   @IsEmail()
   @MaxLength(191)
   email: string;
+
+  @IsOptional()
+  @IsIn([UserRole.GATE_SECURITY, UserRole.SECURITY])
+  role?: 'GATE_SECURITY' | 'SECURITY';
 
   @IsOptional()
   @IsString()
@@ -22,6 +26,12 @@ class InviteGateOfficerDto {
   @MinLength(10)
   @MaxLength(32)
   phone?: string;
+}
+
+class UpdateAdminEmailDto {
+  @IsEmail()
+  @MaxLength(191)
+  newEmail: string;
 }
 
 class UpdateUserStatusDto {
@@ -75,6 +85,24 @@ export class AdminAnalyticsController {
     @Body() dto: InviteGateOfficerDto,
   ) {
     return this.analytics.inviteGateSecurityOfficer(actor, dto);
+  }
+
+  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Post('users/security-staff')
+  inviteSecurityStaff(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: InviteGateOfficerDto,
+  ) {
+    return this.analytics.inviteGateSecurityOfficer(actor, dto);
+  }
+
+  @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
+  @Patch('account/email')
+  updateOwnAdminEmail(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Body() dto: UpdateAdminEmailDto,
+  ) {
+    return this.analytics.updateOwnAdminEmail(actor, dto.newEmail);
   }
 
   @Roles(UserRole.SUPER_ADMIN, UserRole.SECURITY)
