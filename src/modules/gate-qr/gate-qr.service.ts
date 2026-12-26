@@ -33,9 +33,28 @@ export class GateQrService {
     private readonly dispatchGateway: DispatchGateway,
   ) {}
 
-  async generateBatch(actor: AuthenticatedUser, count: number) {
-    const existingCount = await this.prisma.bikerQrTag.count();
-    const created: Array<{ id: string; code: string; qrToken: string; status: QrTagStatus }> = [];
+  async generateBatch(actor: AuthenticatedUser, count: number, batchNameInput?: string) {
+    const [existingCount, existingBatches] = await Promise.all([
+      this.prisma.bikerQrTag.count(),
+      this.prisma.bikerQrTag.findMany({
+        where: { batchCode: { not: null } },
+        distinct: ['batchCode'],
+        select: { batchCode: true },
+      }),
+    ]);
+
+    const nextBatchSeq = existingBatches.length + 1;
+    const batchCode = `BATCH-${String(nextBatchSeq).padStart(3, '0')}`;
+    const batchName = batchNameInput?.trim() || `Batch ${String(nextBatchSeq).padStart(3, '0')}`;
+
+    const created: Array<{
+      id: string;
+      batchCode: string | null;
+      batchName: string | null;
+      code: string;
+      qrToken: string;
+      status: QrTagStatus;
+    }> = [];
 
     for (let i = 0; i < count; i++) {
       const seq = existingCount + i + 1;
@@ -44,12 +63,14 @@ export class GateQrService {
       const qrToken = `fudqr_${crypto.randomBytes(18).toString('hex')}`;
       const tag = await this.prisma.bikerQrTag.create({
         data: {
+          batchCode,
+          batchName,
           code,
           qrToken,
           status: QrTagStatus.UNASSIGNED,
           createdByUserId: actor.id,
         },
-        select: { id: true, code: true, qrToken: true, status: true },
+        select: { id: true, batchCode: true, batchName: true, code: true, qrToken: true, status: true },
       });
       created.push(tag);
     }
@@ -57,20 +78,24 @@ export class GateQrService {
     await this.auditLog.record({
       actorUserId: actor.id,
       action: 'QR_TAGS_GENERATED',
-      reason: `Generated ${count} campus biker QR sticker tags`,
+      reason: `Generated ${count} campus biker QR sticker tags in ${batchCode} (${batchName})`,
     });
 
     this.dispatchGateway.notifyChanged(['gate-qr', 'overview']);
-    return { generatedCount: created.length, tags: created };
+    return { batchCode, batchName, generatedCount: created.length, tags: created };
   }
 
-  async listTags(params?: { status?: QrTagStatus; query?: string }) {
+  async listTags(params?: { status?: QrTagStatus; query?: string; batchCode?: string }) {
     const q = params?.query?.trim();
+    const batchCode = params?.batchCode?.trim();
     const where: Record<string, unknown> = {};
     if (params?.status) where.status = params.status;
+    if (batchCode) where.batchCode = batchCode;
     if (q) {
       where.OR = [
         { code: { contains: q } },
+        { batchCode: { contains: q } },
+        { batchName: { contains: q } },
         { biker: { fullName: { contains: q } } },
         { biker: { phone: { contains: q } } },
         { biker: { bikerProfile: { plateNumber: { contains: q } } } },
@@ -78,7 +103,7 @@ export class GateQrService {
       ];
     }
 
-    const [tags, total, unassigned, assigned, revoked] = await Promise.all([
+    const [tags, allBatchRows, total, unassigned, assigned, revoked] = await Promise.all([
       this.prisma.bikerQrTag.findMany({
         where,
         include: {
@@ -103,16 +128,65 @@ export class GateQrService {
         orderBy: { createdAt: 'desc' },
         take: 250,
       }),
+      this.prisma.bikerQrTag.findMany({
+        select: {
+          batchCode: true,
+          batchName: true,
+          status: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
       this.prisma.bikerQrTag.count(),
       this.prisma.bikerQrTag.count({ where: { status: QrTagStatus.UNASSIGNED } }),
       this.prisma.bikerQrTag.count({ where: { status: QrTagStatus.ASSIGNED } }),
       this.prisma.bikerQrTag.count({ where: { status: QrTagStatus.REVOKED } }),
     ]);
 
+    const batchMap = new Map<
+      string,
+      {
+        batchCode: string;
+        batchName: string;
+        total: number;
+        unassigned: number;
+        assigned: number;
+        revoked: number;
+        createdAt: Date;
+      }
+    >();
+
+    for (const row of allBatchRows) {
+      const code = row.batchCode ?? 'BATCH-001';
+      const name = row.batchName ?? code;
+      const existing = batchMap.get(code) ?? {
+        batchCode: code,
+        batchName: name,
+        total: 0,
+        unassigned: 0,
+        assigned: 0,
+        revoked: 0,
+        createdAt: row.createdAt,
+      };
+      existing.total += 1;
+      if (row.status === QrTagStatus.UNASSIGNED) existing.unassigned += 1;
+      else if (row.status === QrTagStatus.ASSIGNED) existing.assigned += 1;
+      else if (row.status === QrTagStatus.REVOKED) existing.revoked += 1;
+      if (row.createdAt > existing.createdAt) existing.createdAt = row.createdAt;
+      batchMap.set(code, existing);
+    }
+
+    const batches = Array.from(batchMap.values()).sort(
+      (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+    );
+
     return {
       summary: { total, unassigned, assigned, revoked },
+      batches,
       tags: tags.map((t) => ({
         id: t.id,
+        batchCode: t.batchCode ?? 'BATCH-001',
+        batchName: t.batchName ?? t.batchCode ?? 'Batch 001',
         code: t.code,
         qrToken: t.qrToken,
         status: t.status,

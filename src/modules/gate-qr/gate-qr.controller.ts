@@ -32,13 +32,17 @@ export class GateQrController {
   @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
   @Post('admin/qr-tags/generate')
   generateBatch(@CurrentUser() user: AuthenticatedUser, @Body() dto: GenerateQrTagsDto) {
-    return this.gateQrService.generateBatch(user, dto.count);
+    return this.gateQrService.generateBatch(user, dto.count, dto.batchName);
   }
 
   @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN, UserRole.GATE_SECURITY)
   @Get('admin/qr-tags')
-  listTags(@Query('status') status?: QrTagStatus, @Query('q') q?: string) {
-    return this.gateQrService.listTags({ status, query: q });
+  listTags(
+    @Query('status') status?: QrTagStatus,
+    @Query('q') q?: string,
+    @Query('batchCode') batchCode?: string,
+  ) {
+    return this.gateQrService.listTags({ status, query: q, batchCode });
   }
 
   @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN, UserRole.GATE_SECURITY)

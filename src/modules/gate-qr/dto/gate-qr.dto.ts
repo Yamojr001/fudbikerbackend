@@ -16,6 +16,11 @@ export class GenerateQrTagsDto {
   @Min(1)
   @Max(200)
   count: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  batchName?: string;
 }
 
 export class AssignQrTagDto {

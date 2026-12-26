@@ -517,6 +517,8 @@ model Incident {
 /// Physical QR sticker tags printed by FUD Security and linked to verified campus motorcycles.
 model BikerQrTag {
   id               String      @id @default(cuid()) @db.VarChar(64)
+  batchCode        String?     @map("batch_code") @db.VarChar(48)
+  batchName        String?     @map("batch_name") @db.VarChar(120)
   code             String      @unique @db.VarChar(32)
   qrToken          String      @unique @map("qr_token") @db.VarChar(96)
   status           QrTagStatus @default(UNASSIGNED)
@@ -530,6 +532,7 @@ model BikerQrTag {
   biker    User?          @relation("BikerQrOwner", fields: [bikerUserId], references: [id], onDelete: SetNull)
   gateLogs BikerGateLog[]
 
+  @@index([batchCode], map: "biker_qr_tags_batch_code_idx")
   @@index([status, createdAt], map: "idx_biker_qr_tags_status_created")
   @@index([bikerUserId], map: "idx_biker_qr_tags_biker")
   @@map("biker_qr_tags")
