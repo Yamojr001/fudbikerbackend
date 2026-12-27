@@ -299,6 +299,7 @@ model ZoneFare {
   originZoneId      String   @map("origin_zone_id") @db.VarChar(64)
   destinationZoneId String   @map("destination_zone_id") @db.VarChar(64)
   fareKobo          BigInt   @map("fare_kobo") @db.BigInt
+  tricycleFareKobo  BigInt?  @map("tricycle_fare_kobo") @db.BigInt
   estMinutes        Int      @map("est_minutes")
   updatedById       String?  @map("updated_by_id") @db.VarChar(64)
   updatedAt         DateTime @updatedAt @map("updated_at")

@@ -188,6 +188,12 @@ export class ZoneFareItemDto {
   @Max(500_000)
   fareKobo: number;
 
+  @IsOptional()
+  @IsInt()
+  @Min(1000, { message: 'Tricycle fare must be at least 1000 kobo (₦10) to cover the app fee' })
+  @Max(500_000)
+  tricycleFareKobo?: number;
+
   @IsInt()
   @Min(1)
   @Max(60)

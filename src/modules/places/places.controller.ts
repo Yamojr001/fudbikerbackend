@@ -10,7 +10,7 @@ import {
   Put,
   Query,
 } from '@nestjs/common';
-import { UserRole } from '@prisma/client';
+import { UserRole, VehicleType } from '@prisma/client';
 import {
   AuthenticatedUser,
   CurrentUser,
@@ -76,12 +76,18 @@ export class PlacesController {
     @Query('destinationZoneId') destinationZoneId?: string,
     @Query('originPlaceId') originPlaceId?: string,
     @Query('destinationPlaceId') destinationPlaceId?: string,
+    @Query('vehicleType') vehicleType?: string,
   ) {
+    const parsedVehicle =
+      vehicleType === VehicleType.MOTORCYCLE || vehicleType === VehicleType.TRICYCLE
+        ? (vehicleType as VehicleType)
+        : VehicleType.MOTORCYCLE;
     return this.placesService.getFareQuote({
       originZoneId,
       destinationZoneId,
       originPlaceId,
       destinationPlaceId,
+      vehicleType: parsedVehicle,
     });
   }
 

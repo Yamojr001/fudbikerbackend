@@ -126,6 +126,7 @@ export class TripsService implements OnModuleDestroy {
     const quote = await this.placesService.getFareQuote({
       originZoneId,
       destinationZoneId,
+      vehicleType: dto.vehicleType ?? VehicleType.MOTORCYCLE,
     });
 
     if (dto.paymentMethod === PaymentMethod.WALLET) {

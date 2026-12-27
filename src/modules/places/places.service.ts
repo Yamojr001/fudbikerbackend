@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { CampusPlaceCategory, Prisma, TripStatus } from '@prisma/client';
+import { CampusPlaceCategory, Prisma, TripStatus, VehicleType } from '@prisma/client';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import {
   computePolygonAreaSqMeters,
@@ -475,12 +475,15 @@ export class PlacesService {
               ];
 
         for (const [originZoneId, destinationZoneId] of pairs) {
+          const tricycleVal =
+            item.tricycleFareKobo !== undefined ? BigInt(item.tricycleFareKobo) : undefined;
           const fare = await tx.zoneFare.upsert({
             where: {
               originZoneId_destinationZoneId: { originZoneId, destinationZoneId },
             },
             update: {
               fareKobo: BigInt(item.fareKobo),
+              ...(tricycleVal !== undefined ? { tricycleFareKobo: tricycleVal } : {}),
               estMinutes: item.estMinutes,
               updatedById: actorUserId,
             },
@@ -488,6 +491,7 @@ export class PlacesService {
               originZoneId,
               destinationZoneId,
               fareKobo: BigInt(item.fareKobo),
+              tricycleFareKobo: tricycleVal ?? null,
               estMinutes: item.estMinutes,
               updatedById: actorUserId,
             },
@@ -517,7 +521,9 @@ export class PlacesService {
     destinationZoneId?: string;
     originPlaceId?: string;
     destinationPlaceId?: string;
+    vehicleType?: VehicleType;
   }) {
+    const vehicleType = params.vehicleType ?? VehicleType.MOTORCYCLE;
     let originZoneId = params.originZoneId;
     let destinationZoneId = params.destinationZoneId;
 
@@ -548,7 +554,10 @@ export class PlacesService {
       return {
         originZoneId,
         destinationZoneId,
+        vehicleType,
         fareKobo,
+        motorcycleFareKobo: fareKobo,
+        tricycleFareKobo: fareKobo,
         studentTotalKobo: fareKobo,
         appFeeKobo: FLAT_APP_FEE_KOBO,
         bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
@@ -573,7 +582,13 @@ export class PlacesService {
       throw new NotFoundException('No fixed fare configured between these campus zones');
     }
 
-    const fareKobo = Number(fare.fareKobo);
+    const motorcycleFareKobo = Number(fare.fareKobo);
+    const tricycleFareKobo =
+      fare.tricycleFareKobo !== null && fare.tricycleFareKobo !== undefined
+        ? Number(fare.tricycleFareKobo)
+        : motorcycleFareKobo;
+    const fareKobo =
+      vehicleType === VehicleType.TRICYCLE ? tricycleFareKobo : motorcycleFareKobo;
     const avg = await this.getAverageBikerTripMinutes(
       originZoneId,
       destinationZoneId,
@@ -582,7 +597,10 @@ export class PlacesService {
     return {
       originZone: fare.originZone,
       destinationZone: fare.destinationZone,
+      vehicleType,
       fareKobo,
+      motorcycleFareKobo,
+      tricycleFareKobo,
       studentTotalKobo: fareKobo,
       appFeeKobo: FLAT_APP_FEE_KOBO,
       bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
@@ -722,12 +740,17 @@ export class PlacesService {
     originZoneId: string;
     destinationZoneId: string;
     fareKobo: bigint;
+    tricycleFareKobo?: bigint | null;
     estMinutes: number;
     updatedAt: Date;
     originZone?: { id: string; code: string; name: string };
     destinationZone?: { id: string; code: string; name: string };
   }) {
     const fareKobo = Number(fare.fareKobo);
+    const tricycleFareKobo =
+      fare.tricycleFareKobo !== null && fare.tricycleFareKobo !== undefined
+        ? Number(fare.tricycleFareKobo)
+        : fareKobo;
     return {
       id: fare.id,
       originZoneId: fare.originZoneId,
@@ -735,8 +758,10 @@ export class PlacesService {
       originZone: fare.originZone,
       destinationZone: fare.destinationZone,
       fareKobo,
+      tricycleFareKobo,
       appFeeKobo: FLAT_APP_FEE_KOBO,
       bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
+      tricycleBikerNetWalletKobo: tricycleFareKobo - FLAT_APP_FEE_KOBO,
       estMinutes: fare.estMinutes,
       updatedAt: fare.updatedAt,
     };
