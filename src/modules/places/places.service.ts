@@ -477,6 +477,7 @@ export class PlacesService {
         for (const [originZoneId, destinationZoneId] of pairs) {
           const tricycleVal =
             item.tricycleFareKobo !== undefined ? BigInt(item.tricycleFareKobo) : undefined;
+          const safeEstMinutes = item.estMinutes ?? 5;
           const fare = await tx.zoneFare.upsert({
             where: {
               originZoneId_destinationZoneId: { originZoneId, destinationZoneId },
@@ -484,7 +485,7 @@ export class PlacesService {
             update: {
               fareKobo: BigInt(item.fareKobo),
               ...(tricycleVal !== undefined ? { tricycleFareKobo: tricycleVal } : {}),
-              estMinutes: item.estMinutes,
+              ...(item.estMinutes !== undefined ? { estMinutes: item.estMinutes } : {}),
               updatedById: actorUserId,
             },
             create: {
@@ -492,7 +493,7 @@ export class PlacesService {
               destinationZoneId,
               fareKobo: BigInt(item.fareKobo),
               tricycleFareKobo: tricycleVal ?? null,
-              estMinutes: item.estMinutes,
+              estMinutes: safeEstMinutes,
               updatedById: actorUserId,
             },
             include: {
@@ -526,21 +527,25 @@ export class PlacesService {
     const vehicleType = params.vehicleType ?? VehicleType.MOTORCYCLE;
     let originZoneId = params.originZoneId;
     let destinationZoneId = params.destinationZoneId;
+    let originCoords: { lat: number; lng: number } | null = null;
+    let destCoords: { lat: number; lng: number } | null = null;
 
-    if (!originZoneId && params.originPlaceId) {
+    if (params.originPlaceId) {
       const place = await this.prisma.campusPlace.findUnique({
         where: { id: params.originPlaceId },
       });
       if (!place) throw new NotFoundException('Origin place not found');
-      originZoneId = place.zoneId;
+      originZoneId = originZoneId ?? place.zoneId;
+      originCoords = { lat: Number(place.lat), lng: Number(place.lng) };
     }
 
-    if (!destinationZoneId && params.destinationPlaceId) {
+    if (params.destinationPlaceId) {
       const place = await this.prisma.campusPlace.findUnique({
         where: { id: params.destinationPlaceId },
       });
       if (!place) throw new NotFoundException('Destination place not found');
-      destinationZoneId = place.zoneId;
+      destinationZoneId = destinationZoneId ?? place.zoneId;
+      destCoords = { lat: Number(place.lat), lng: Number(place.lng) };
     }
 
     if (!originZoneId || !destinationZoneId) {
@@ -550,7 +555,7 @@ export class PlacesService {
     if (originZoneId === destinationZoneId) {
       // Short intra-zone campus hop defaults to minimum base fare ₦100 (10000 kobo)
       const fareKobo = 10_000;
-      const avg = await this.getAverageBikerTripMinutes(originZoneId, destinationZoneId, 2);
+      const mapEta = await this.computeMapEtaMinutes(originCoords, destCoords, vehicleType, 2);
       return {
         originZoneId,
         destinationZoneId,
@@ -561,9 +566,9 @@ export class PlacesService {
         studentTotalKobo: fareKobo,
         appFeeKobo: FLAT_APP_FEE_KOBO,
         bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
-        estMinutes: avg.estMinutes,
-        etaSource: avg.source,
-        etaSampleCount: avg.sampleCount,
+        estMinutes: mapEta.estMinutes,
+        etaSource: mapEta.source,
+        etaSampleCount: 0,
         feeModel: 'BIKER_CHARGED',
       };
     }
@@ -573,14 +578,23 @@ export class PlacesService {
         originZoneId_destinationZoneId: { originZoneId, destinationZoneId },
       },
       include: {
-        originZone: { select: { id: true, code: true, name: true } },
-        destinationZone: { select: { id: true, code: true, name: true } },
+        originZone: { select: { id: true, code: true, name: true, centerLat: true, centerLng: true } },
+        destinationZone: { select: { id: true, code: true, name: true, centerLat: true, centerLng: true } },
       },
     });
 
     if (!fare) {
       throw new NotFoundException('No fixed fare configured between these campus zones');
     }
+
+    originCoords = originCoords ?? {
+      lat: Number(fare.originZone.centerLat),
+      lng: Number(fare.originZone.centerLng),
+    };
+    destCoords = destCoords ?? {
+      lat: Number(fare.destinationZone.centerLat),
+      lng: Number(fare.destinationZone.centerLng),
+    };
 
     const motorcycleFareKobo = Number(fare.fareKobo);
     const tricycleFareKobo =
@@ -589,14 +603,18 @@ export class PlacesService {
         : motorcycleFareKobo;
     const fareKobo =
       vehicleType === VehicleType.TRICYCLE ? tricycleFareKobo : motorcycleFareKobo;
-    const avg = await this.getAverageBikerTripMinutes(
-      originZoneId,
-      destinationZoneId,
-      fare.estMinutes,
-    );
+    const mapEta = await this.computeMapEtaMinutes(originCoords, destCoords, vehicleType, 3);
     return {
-      originZone: fare.originZone,
-      destinationZone: fare.destinationZone,
+      originZone: {
+        id: fare.originZone.id,
+        code: fare.originZone.code,
+        name: fare.originZone.name,
+      },
+      destinationZone: {
+        id: fare.destinationZone.id,
+        code: fare.destinationZone.code,
+        name: fare.destinationZone.name,
+      },
       vehicleType,
       fareKobo,
       motorcycleFareKobo,
@@ -604,11 +622,81 @@ export class PlacesService {
       studentTotalKobo: fareKobo,
       appFeeKobo: FLAT_APP_FEE_KOBO,
       bikerNetWalletKobo: fareKobo - FLAT_APP_FEE_KOBO,
-      estMinutes: avg.estMinutes,
-      etaSource: avg.source,
-      etaSampleCount: avg.sampleCount,
+      estMinutes: mapEta.estMinutes,
+      etaSource: mapEta.source,
+      etaSampleCount: 0,
       feeModel: 'BIKER_CHARGED',
     };
+  }
+
+  private readonly mapEtaCache = new Map<string, { minutes: number; source: 'MAP_OSRM' | 'MAP_DISTANCE'; expiresAt: number }>();
+
+  /**
+   * Computes live Map ETA directly from OSRM road routing between origin & destination
+   * coordinates (never relying on static admin-typed minutes), with an automatic
+   * road-distance Haversine fallback when offline.
+   */
+  private async computeMapEtaMinutes(
+    origin: { lat: number; lng: number } | null,
+    dest: { lat: number; lng: number } | null,
+    vehicleType: VehicleType,
+    fallbackMinutes: number,
+  ): Promise<{ estMinutes: number; source: 'MAP_OSRM' | 'MAP_DISTANCE' }> {
+    if (
+      !origin ||
+      !dest ||
+      !Number.isFinite(origin.lat) ||
+      !Number.isFinite(origin.lng) ||
+      !Number.isFinite(dest.lat) ||
+      !Number.isFinite(dest.lng)
+    ) {
+      return { estMinutes: fallbackMinutes, source: 'MAP_DISTANCE' };
+    }
+
+    const cacheKey = `${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}->${dest.lat.toFixed(4)},${dest.lng.toFixed(4)}:${vehicleType}`;
+    const cached = this.mapEtaCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { estMinutes: cached.minutes, source: cached.source };
+    }
+
+    const speedMps = vehicleType === VehicleType.TRICYCLE ? 5.2 : 6.8;
+    const directMeters = haversineDistanceMeters(origin.lat, origin.lng, dest.lat, dest.lng);
+    let minutes = Math.max(1, Math.ceil((directMeters * 1.3) / speedMps / 60));
+    let source: 'MAP_OSRM' | 'MAP_DISTANCE' = 'MAP_DISTANCE';
+
+    if (process.env.NODE_ENV !== 'test') {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 2000);
+        const url = `https://router.project-osrm.org/route/v1/driving/${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=false`;
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeout);
+        if (res.ok) {
+          const body = (await res.json()) as {
+            routes?: Array<{ duration?: number; distance?: number }>;
+          };
+          const route = body.routes?.[0];
+          if (route?.distance && route.distance > 0) {
+            const roadSec = route.duration ?? route.distance / speedMps;
+            const adjustedSec =
+              vehicleType === VehicleType.TRICYCLE ? roadSec * 1.25 : roadSec;
+            minutes = Math.max(1, Math.ceil(adjustedSec / 60));
+            source = 'MAP_OSRM';
+          }
+        }
+      } catch {
+        // Offline or OSRM slow — use Haversine road-factor estimate cleanly
+      }
+    }
+
+    if (this.mapEtaCache.size > 200) this.mapEtaCache.clear();
+    this.mapEtaCache.set(cacheKey, {
+      minutes,
+      source,
+      expiresAt: Date.now() + 10 * 60_000,
+    });
+
+    return { estMinutes: minutes, source };
   }
 
   /**

@@ -34,16 +34,29 @@ describe('PlacesService', () => {
     service = new PlacesService(prisma as unknown as PrismaService, auditLog);
   });
 
-  it('returns biker-charged ₦10 app fee breakdown on fixed zone fare quote', async () => {
+  it('returns biker-charged ₦10 app fee breakdown and live Map ETA on fixed zone fare quote', async () => {
     prisma.zoneFare.findUnique.mockResolvedValueOnce({
       id: 'zf_1',
       originZoneId: 'z_comp',
       destinationZoneId: 'z_edu',
       fareKobo: BigInt(15000),
+      tricycleFareKobo: BigInt(12000),
       estMinutes: 4,
       updatedAt: new Date(),
-      originZone: { id: 'z_comp', code: 'COMPUTING', name: 'Faculty of Computing' },
-      destinationZone: { id: 'z_edu', code: 'EDUCATION', name: 'Faculty of Education' },
+      originZone: {
+        id: 'z_comp',
+        code: 'COMPUTING',
+        name: 'Faculty of Computing',
+        centerLat: 11.7102,
+        centerLng: 9.3824,
+      },
+      destinationZone: {
+        id: 'z_edu',
+        code: 'EDUCATION',
+        name: 'Faculty of Education',
+        centerLat: 11.7192,
+        centerLng: 9.3885,
+      },
     });
 
     const quote = await service.getFareQuote({
@@ -56,40 +69,44 @@ describe('PlacesService', () => {
     expect(quote.appFeeKobo).toBe(FLAT_APP_FEE_KOBO);
     expect(quote.bikerNetWalletKobo).toBe(14000);
     expect(quote.feeModel).toBe('BIKER_CHARGED');
-    expect(quote.estMinutes).toBe(4);
-    expect(quote.etaSource).toBe('DEFAULT_ESTIMATE');
+    expect(quote.estMinutes).toBeGreaterThanOrEqual(1);
+    expect(['MAP_OSRM', 'MAP_DISTANCE']).toContain(quote.etaSource);
   });
 
-  it('uses historical biker average trip time instead of static default when completed rides exist', async () => {
+  it('uses separate tricycle fare and computes Map ETA independent of static admin minutes', async () => {
     prisma.zoneFare.findUnique.mockResolvedValueOnce({
       id: 'zf_2',
       originZoneId: 'z_comp',
       destinationZoneId: 'z_edu',
-      fareKobo: BigInt(15000),
-      estMinutes: 4,
+      fareKobo: BigInt(20000),
+      tricycleFareKobo: BigInt(15000),
+      estMinutes: 99, // static admin number should be ignored in favor of Map ETA
       updatedAt: new Date(),
-      originZone: { id: 'z_comp', code: 'COMPUTING', name: 'Faculty of Computing' },
-      destinationZone: { id: 'z_edu', code: 'EDUCATION', name: 'Faculty of Education' },
+      originZone: {
+        id: 'z_comp',
+        code: 'COMPUTING',
+        name: 'Faculty of Computing',
+        centerLat: 11.7102,
+        centerLng: 9.3824,
+      },
+      destinationZone: {
+        id: 'z_edu',
+        code: 'EDUCATION',
+        name: 'Faculty of Education',
+        centerLat: 11.7192,
+        centerLng: 9.3885,
+      },
     });
-    prisma.trip.findMany.mockResolvedValueOnce([
-      {
-        startedAt: new Date('2026-12-25T07:00:00Z'),
-        completedAt: new Date('2026-12-25T07:07:00Z'), // 7 min
-      },
-      {
-        startedAt: new Date('2026-12-25T07:10:00Z'),
-        completedAt: new Date('2026-12-25T07:19:00Z'), // 9 min
-      },
-    ]);
 
     const quote = await service.getFareQuote({
       originZoneId: 'z_comp',
       destinationZoneId: 'z_edu',
+      vehicleType: 'TRICYCLE',
     });
 
-    expect(quote.estMinutes).toBe(8);
-    expect(quote.etaSource).toBe('BIKER_AVERAGE');
-    expect(quote.etaSampleCount).toBe(2);
+    expect(quote.fareKobo).toBe(15000);
+    expect(quote.estMinutes).toBeLessThan(15);
+    expect(['MAP_OSRM', 'MAP_DISTANCE']).toContain(quote.etaSource);
   });
 
   it('snaps high-precision GPS coordinates to the nearest FUD campus place', async () => {

@@ -194,10 +194,11 @@ export class ZoneFareItemDto {
   @Max(500_000)
   tricycleFareKobo?: number;
 
+  @IsOptional()
   @IsInt()
   @Min(1)
   @Max(60)
-  estMinutes: number;
+  estMinutes?: number;
 
   @IsOptional()
   @IsBoolean()
