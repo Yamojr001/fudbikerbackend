@@ -38,7 +38,7 @@ const ACTIVE_TRIP_STATUSES: TripStatus[] = [
   TripStatus.IN_PROGRESS,
 ];
 
-const OFFER_CASCADE_MS = 15_000;
+const OFFER_CASCADE_MS = 45_000;
 const MATCHING_TIMEOUT_MS = 180_000;
 const BIKER_REMINDER_COOLDOWN_MS = 30_000;
 
@@ -808,7 +808,7 @@ export class TripsService implements OnModuleDestroy {
         bikerNetWalletKobo: fareKobo - appFeeKobo,
         paymentMethod: trip.paymentMethod,
         vehicleType: requestedVehicle,
-        offerExpiresInSeconds: 15,
+        offerExpiresInSeconds: 45,
       });
     }
 
