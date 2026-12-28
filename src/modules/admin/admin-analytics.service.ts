@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import {
   GateDirection,
@@ -17,6 +18,7 @@ import {
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PrismaService } from '../../prisma/prisma.service';
+import { DispatchGateway } from '../dispatch/dispatch.gateway';
 import { DispatchStoreService } from '../dispatch/dispatch-store.service';
 import { MotionTelemetryService } from '../dispatch/motion-telemetry.service';
 import { APP_FEE_KOBO } from '../ledger/ledger.constants';
@@ -28,6 +30,7 @@ export class AdminAnalyticsService {
     private readonly dispatchStore: DispatchStoreService,
     private readonly motionTelemetry: MotionTelemetryService,
     private readonly auditLog: AuditLogService,
+    @Optional() private readonly dispatchGateway?: DispatchGateway,
   ) {}
 
   /**
@@ -678,6 +681,7 @@ export class AdminAnalyticsService {
       reason: `Authorized ${targetRole === UserRole.SECURITY ? 'Security Division' : 'Gate Security'} account ${email}`,
     });
 
+    this.dispatchGateway?.notifyChanged(['users', 'overview']);
     return created;
   }
 
@@ -719,6 +723,7 @@ export class AdminAnalyticsService {
       reason: `Changed ${current.role} login email from ${current.email} to ${newEmail}`,
     });
 
+    this.dispatchGateway?.notifyChanged(['users']);
     return updated;
   }
 
@@ -752,6 +757,7 @@ export class AdminAnalyticsService {
       reason: reason?.trim() || `Status changed to ${status}`,
     });
 
+    this.dispatchGateway?.notifyChanged(['users', 'bikers', 'overview'], [userId]);
     return updated;
   }
 
