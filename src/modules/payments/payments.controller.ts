@@ -5,6 +5,7 @@ import {
   Headers,
   HttpCode,
   HttpStatus,
+  Param,
   Post,
   Query,
   RawBodyRequest,
@@ -19,6 +20,7 @@ import {
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { LedgerService } from '../ledger/ledger.service';
+import { AspfiyService } from './aspfiy.service';
 import { InitTopUpDto } from './dto/payments.dto';
 import { PaymentsService } from './payments.service';
 
@@ -26,6 +28,7 @@ import { PaymentsService } from './payments.service';
 export class PaymentsController {
   constructor(
     private readonly paymentsService: PaymentsService,
+    private readonly aspfiyService: AspfiyService,
     private readonly ledgerService: LedgerService,
   ) {}
 
@@ -62,6 +65,18 @@ export class PaymentsController {
     return this.paymentsService.initTopUp(user, dto);
   }
 
+  @Roles(UserRole.STUDENT, UserRole.BIKER)
+  @Get('wallet/virtual-account')
+  getVirtualAccount(@CurrentUser() user: AuthenticatedUser) {
+    return this.aspfiyService.getVirtualAccount(user.id);
+  }
+
+  @Roles(UserRole.STUDENT, UserRole.BIKER)
+  @Post('wallet/virtual-account')
+  provisionVirtualAccount(@CurrentUser() user: AuthenticatedUser) {
+    return this.aspfiyService.getOrCreatePalmPayVirtualAccount(user);
+  }
+
   @Public()
   @Post('webhooks/paystack')
   @HttpCode(HttpStatus.OK)
@@ -70,5 +85,38 @@ export class PaymentsController {
     @Headers('x-paystack-signature') signature?: string,
   ) {
     return this.paymentsService.handlePaystackWebhook(req.rawBody, signature);
+  }
+
+  @Public()
+  @Post('webhooks/aspfiy')
+  @HttpCode(HttpStatus.OK)
+  handleAspfiyWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Headers('x-wiaxy-signature-256') signature256?: string,
+    @Headers('x-wiaxy-timestamp') timestamp?: string,
+    @Headers('x-wiaxy-signature') legacySignature?: string,
+  ) {
+    return this.aspfiyService.handleWebhook(req.rawBody, {
+      signature256,
+      timestamp,
+      legacySignature,
+    });
+  }
+
+  @Public()
+  @Post('webhooks/aspfiy/:token')
+  @HttpCode(HttpStatus.OK)
+  handleAspfiyTokenWebhook(
+    @Req() req: RawBodyRequest<Request>,
+    @Param('token') token: string,
+    @Headers('x-wiaxy-signature-256') signature256?: string,
+    @Headers('x-wiaxy-timestamp') timestamp?: string,
+    @Headers('x-wiaxy-signature') legacySignature?: string,
+  ) {
+    return this.aspfiyService.handleWebhook(
+      req.rawBody,
+      { signature256, timestamp, legacySignature },
+      token,
+    );
   }
 }

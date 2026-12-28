@@ -76,6 +76,7 @@ enum LedgerAccountType {
   MAINTENANCE_SHARE
   PROVIDER_SHARE
   PAYSTACK_CLEARING
+  ASPFIY_CLEARING
 }
 
 enum JournalType {
@@ -88,6 +89,7 @@ enum JournalType {
 
 enum PaymentProvider {
   PAYSTACK
+  ASPFIY
 }
 
 enum PaymentStatus {
@@ -150,6 +152,7 @@ model User {
   trustedContacts TrustedContact[]
   ledgerAccounts  LedgerAccount[]
   payments        Payment[]
+  virtualAccounts VirtualAccount[]
   studentTrips    Trip[]              @relation("StudentTrips")
   bikerTrips      Trip[]              @relation("BikerTrips")
   motionLogs      MotionTelemetryLog[]
@@ -564,4 +567,23 @@ model BikerGateLog {
   @@index([bikerUserId, scannedAt], map: "idx_biker_gate_logs_biker_time")
   @@index([scannedAt], map: "idx_biker_gate_logs_time")
   @@map("biker_gate_logs")
+}
+
+/// Permanent dedicated virtual bank accounts (e.g. Aspfiy PalmPay) mapped 1:1 to users.
+model VirtualAccount {
+  id                String   @id @default(cuid()) @db.VarChar(64)
+  userId            String   @map("user_id") @db.VarChar(64)
+  provider          String   @default("ASPFIY_PALMPAY") @db.VarChar(32)
+  merchantReference String   @unique @map("merchant_reference") @db.VarChar(96)
+  accountNumber     String   @unique @map("account_number") @db.VarChar(32)
+  accountName       String   @map("account_name") @db.VarChar(160)
+  bankName          String   @default("PalmPay") @map("bank_name") @db.VarChar(80)
+  status            String   @default("ACTIVE") @db.VarChar(24)
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, provider], map: "uq_virtual_accounts_user_provider")
+  @@map("virtual_accounts")
 }
