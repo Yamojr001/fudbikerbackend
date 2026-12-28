@@ -51,7 +51,7 @@ export class GateQrController {
     return this.gateQrService.searchBikers(q);
   }
 
-  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
+  @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN, UserRole.GATE_SECURITY)
   @Post('admin/qr-tags/:tagId/assign')
   @HttpCode(HttpStatus.OK)
   assignTag(
