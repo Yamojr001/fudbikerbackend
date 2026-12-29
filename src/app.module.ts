@@ -30,7 +30,7 @@ import { PrismaModule } from './prisma/prisma.module';
       {
         name: 'default',
         ttl: 60_000,
-        limit: 120,
+        limit: 300,
       },
     ]),
     ScheduleModule.forRoot(),
