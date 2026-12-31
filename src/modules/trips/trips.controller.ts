@@ -41,6 +41,12 @@ export class TripsController {
     return this.tripsService.getActiveTrip(user);
   }
 
+  @Roles(UserRole.BIKER)
+  @Get('pending-offer')
+  getPendingOffer(@CurrentUser() user: AuthenticatedUser) {
+    return this.tripsService.getPendingOfferForBiker(user.id);
+  }
+
   @Roles(UserRole.STUDENT, UserRole.BIKER)
   @Get('history')
   getHistory(@CurrentUser() user: AuthenticatedUser) {

@@ -38,13 +38,33 @@ const ACTIVE_TRIP_STATUSES: TripStatus[] = [
   TripStatus.IN_PROGRESS,
 ];
 
-const OFFER_CASCADE_MS = 45_000;
+const OFFER_CASCADE_MS = 3_000;
+const OFFER_VALID_SECONDS = 45;
 const MATCHING_TIMEOUT_MS = 180_000;
 const BIKER_REMINDER_COOLDOWN_MS = 30_000;
+
+interface ActiveOfferPayload {
+  tripId: string;
+  pickupLabel: string;
+  dropoffLabel: string;
+  pickupLat: number;
+  pickupLng: number;
+  pickupDistanceMeters: number;
+  fareKobo: number;
+  appFeeKobo: number;
+  bikerNetWalletKobo: number;
+  paymentMethod: PaymentMethod;
+  vehicleType: VehicleType;
+  offerExpiresInSeconds: number;
+  offeredAtMs: number;
+  expiresAtMs: number;
+}
 
 @Injectable()
 export class TripsService implements OnModuleDestroy {
   private readonly declinedBikersByTrip = new Map<string, Set<string>>();
+  private readonly offeredBikersByTrip = new Map<string, Set<string>>();
+  private readonly activeOffersByBiker = new Map<string, ActiveOfferPayload>();
   private readonly offerCascadeTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly matchingTimeoutTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lastBikerReminderByTrip = new Map<string, number>();
@@ -329,6 +349,7 @@ export class TripsService implements OnModuleDestroy {
 
     this.dispatchStore.setBikerActiveTrip(biker.id, tripId);
     this.dispatchGateway.notifyChanged(['trips', 'overview', 'live-map'], [biker.id]);
+    this.clearTripOffersAndNotifyOthers(tripId, biker.id, 'trip:assigned');
     this.clearTripDispatchTimers(tripId);
     this.declinedBikersByTrip.delete(tripId);
 
@@ -360,7 +381,16 @@ export class TripsService implements OnModuleDestroy {
     declined.add(biker.id);
     this.declinedBikersByTrip.set(tripId, declined);
 
-    const reassignedIds = this.dispatchOfferToNearestBikers(trip, declined);
+    const existingOffer = this.activeOffersByBiker.get(biker.id);
+    if (existingOffer?.tripId === tripId) {
+      this.activeOffersByBiker.delete(biker.id);
+    }
+
+    const exclude = new Set<string>([
+      ...declined,
+      ...(this.offeredBikersByTrip.get(tripId) ?? []),
+    ]);
+    const reassignedIds = this.dispatchOfferToNearestBikers(trip, exclude);
     if (reassignedIds.length > 0) {
       this.scheduleOfferCascade(trip.id, reassignedIds);
     }
@@ -537,6 +567,7 @@ export class TripsService implements OnModuleDestroy {
       tripId: updated.id,
       reason: updated.cancelReason,
     });
+    this.clearTripOffersAndNotifyOthers(trip.id, null, 'trip:cancelled');
     this.clearTripDispatchTimers(trip.id);
     this.declinedBikersByTrip.delete(trip.id);
 
@@ -687,6 +718,66 @@ export class TripsService implements OnModuleDestroy {
     }
   }
 
+  async getPendingOfferForBiker(bikerId: string) {
+    const cached = this.activeOffersByBiker.get(bikerId);
+    if (!cached) {
+      return { pendingOffer: null };
+    }
+
+    const now = Date.now();
+    const remainingSeconds = Math.ceil((cached.expiresAtMs - now) / 1000);
+    if (remainingSeconds <= 0) {
+      this.activeOffersByBiker.delete(bikerId);
+      return { pendingOffer: null };
+    }
+
+    const trip = await this.prisma.trip.findUnique({
+      where: { id: cached.tripId },
+      select: { id: true, status: true, bikerId: true },
+    });
+    if (!trip || trip.status !== TripStatus.MATCHING || trip.bikerId) {
+      this.activeOffersByBiker.delete(bikerId);
+      return { pendingOffer: null };
+    }
+
+    return {
+      pendingOffer: {
+        tripId: cached.tripId,
+        pickupLabel: cached.pickupLabel,
+        dropoffLabel: cached.dropoffLabel,
+        pickupLat: cached.pickupLat,
+        pickupLng: cached.pickupLng,
+        pickupDistanceMeters: cached.pickupDistanceMeters,
+        fareKobo: cached.fareKobo,
+        appFeeKobo: cached.appFeeKobo,
+        bikerNetWalletKobo: cached.bikerNetWalletKobo,
+        paymentMethod: cached.paymentMethod,
+        vehicleType: cached.vehicleType,
+        offerExpiresInSeconds: Math.max(5, remainingSeconds),
+      },
+    };
+  }
+
+  private clearTripOffersAndNotifyOthers(
+    tripId: string,
+    winnerBikerId: string | null,
+    event: 'trip:assigned' | 'trip:cancelled',
+  ): void {
+    const offered = this.offeredBikersByTrip.get(tripId);
+    if (offered) {
+      for (const bikerId of offered) {
+        const current = this.activeOffersByBiker.get(bikerId);
+        if (current?.tripId === tripId) {
+          this.activeOffersByBiker.delete(bikerId);
+        }
+        if (bikerId !== winnerBikerId) {
+          this.dispatchGateway.emitToUser(bikerId, event, { tripId });
+        }
+      }
+      this.offeredBikersByTrip.delete(tripId);
+    }
+  }
+
   private scheduleOfferCascade(tripId: string, offeredBikerIds: string[]): void {
     const existing = this.offerCascadeTimers.get(tripId);
     if (existing) clearTimeout(existing);
@@ -707,11 +798,18 @@ export class TripsService implements OnModuleDestroy {
         return;
       }
 
-      const declined = this.declinedBikersByTrip.get(tripId) ?? new Set<string>();
-      for (const id of previousBikerIds) declined.add(id);
-      this.declinedBikersByTrip.set(tripId, declined);
+      // Track already-offered bikers separately from explicit declines so previously-offered
+      // bikers can STILL accept if they tap their notification before someone else claims it.
+      const offered = this.offeredBikersByTrip.get(tripId) ?? new Set<string>();
+      for (const id of previousBikerIds) offered.add(id);
+      this.offeredBikersByTrip.set(tripId, offered);
 
-      const nextBikerIds = this.dispatchOfferToNearestBikers(trip, declined);
+      const exclude = new Set<string>([
+        ...offered,
+        ...(this.declinedBikersByTrip.get(tripId) ?? []),
+      ]);
+
+      const nextBikerIds = this.dispatchOfferToNearestBikers(trip, exclude);
       if (nextBikerIds.length > 0) {
         this.scheduleOfferCascade(tripId, nextBikerIds);
       }
@@ -742,6 +840,7 @@ export class TripsService implements OnModuleDestroy {
           cancelReason: 'No verified campus biker accepted within 3 minutes',
         },
       });
+      this.clearTripOffersAndNotifyOthers(tripId, null, 'trip:cancelled');
       this.clearTripDispatchTimers(tripId);
       this.declinedBikersByTrip.delete(tripId);
 
@@ -782,11 +881,13 @@ export class TripsService implements OnModuleDestroy {
         : this.dispatchStore.findNearestAvailableBikers(
             Number(trip.pickupLat),
             Number(trip.pickupLng),
-            { excludeBikerIds: exclude, limit: 3, vehicleType: requestedVehicle },
+            { excludeBikerIds: exclude, limit: 1, vehicleType: requestedVehicle },
           );
 
     const fareKobo = Number(trip.fareKobo);
     const appFeeKobo = Number(trip.appFeeKobo);
+    const offeredSet = this.offeredBikersByTrip.get(trip.id) ?? new Set<string>();
+    const now = Date.now();
 
     for (const candidate of candidates) {
       const pickupDistanceMeters = Math.round(
@@ -797,7 +898,7 @@ export class TripsService implements OnModuleDestroy {
           Number(trip.pickupLng),
         ),
       );
-      this.dispatchGateway.emitToUser(candidate.bikerId, 'trip:offer', {
+      const offerPayload: ActiveOfferPayload = {
         tripId: trip.id,
         pickupLabel: trip.pickupLabel,
         dropoffLabel: trip.dropoffLabel,
@@ -809,8 +910,30 @@ export class TripsService implements OnModuleDestroy {
         bikerNetWalletKobo: fareKobo - appFeeKobo,
         paymentMethod: trip.paymentMethod,
         vehicleType: requestedVehicle,
-        offerExpiresInSeconds: 45,
+        offerExpiresInSeconds: OFFER_VALID_SECONDS,
+        offeredAtMs: now,
+        expiresAtMs: now + OFFER_VALID_SECONDS * 1000,
+      };
+      offeredSet.add(candidate.bikerId);
+      this.activeOffersByBiker.set(candidate.bikerId, offerPayload);
+      this.dispatchGateway.emitToUser(candidate.bikerId, 'trip:offer', {
+        tripId: offerPayload.tripId,
+        pickupLabel: offerPayload.pickupLabel,
+        dropoffLabel: offerPayload.dropoffLabel,
+        pickupLat: offerPayload.pickupLat,
+        pickupLng: offerPayload.pickupLng,
+        pickupDistanceMeters: offerPayload.pickupDistanceMeters,
+        fareKobo: offerPayload.fareKobo,
+        appFeeKobo: offerPayload.appFeeKobo,
+        bikerNetWalletKobo: offerPayload.bikerNetWalletKobo,
+        paymentMethod: offerPayload.paymentMethod,
+        vehicleType: offerPayload.vehicleType,
+        offerExpiresInSeconds: offerPayload.offerExpiresInSeconds,
       });
+    }
+
+    if (offeredSet.size > 0) {
+      this.offeredBikersByTrip.set(trip.id, offeredSet);
     }
 
     return candidates.map((c) => c.bikerId);
