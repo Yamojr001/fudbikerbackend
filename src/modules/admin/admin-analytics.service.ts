@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Injectable,
@@ -8,6 +9,8 @@ import {
 import {
   GateDirection,
   IncidentStatus,
+  JournalType,
+  LedgerAccountType,
   PaymentMethod,
   Prisma,
   TripStatus,
@@ -15,6 +18,7 @@ import {
   UserStatus,
   VerificationStatus,
 } from '@prisma/client';
+import * as crypto from 'crypto';
 import { AuthenticatedUser } from '../../common/decorators/current-user.decorator';
 import { AuditLogService } from '../../common/services/audit-log.service';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -22,6 +26,7 @@ import { DispatchGateway } from '../dispatch/dispatch.gateway';
 import { DispatchStoreService } from '../dispatch/dispatch-store.service';
 import { MotionTelemetryService } from '../dispatch/motion-telemetry.service';
 import { APP_FEE_KOBO } from '../ledger/ledger.constants';
+import { LedgerService } from '../ledger/ledger.service';
 
 @Injectable()
 export class AdminAnalyticsService {
@@ -31,6 +36,7 @@ export class AdminAnalyticsService {
     private readonly motionTelemetry: MotionTelemetryService,
     private readonly auditLog: AuditLogService,
     @Optional() private readonly dispatchGateway?: DispatchGateway,
+    @Optional() private readonly ledgerService?: LedgerService,
   ) {}
 
   /**
@@ -590,6 +596,12 @@ export class AdminAnalyticsService {
               completedTripsCount: true,
             },
           },
+          ledgerAccounts: {
+            where: {
+              type: { in: [LedgerAccountType.STUDENT_WALLET, LedgerAccountType.BIKER_WALLET] },
+            },
+            select: { type: true, cachedBalanceKobo: true },
+          },
         },
         orderBy: { createdAt: 'desc' },
         take: 150,
@@ -631,6 +643,10 @@ export class AdminAnalyticsService {
           u.bikerProfile?.verificationStatus ?? u.studentProfile?.verificationStatus ?? null,
         ratingAvg: u.bikerProfile ? Number(u.bikerProfile.ratingAvg) : null,
         completedTripsCount: u.bikerProfile?.completedTripsCount ?? 0,
+        walletBalanceKobo:
+          u.role === UserRole.STUDENT || u.role === UserRole.BIKER
+            ? Number(u.ledgerAccounts?.[0]?.cachedBalanceKobo ?? 0n)
+            : null,
       })),
     };
   }
@@ -759,6 +775,92 @@ export class AdminAnalyticsService {
 
     this.dispatchGateway?.notifyChanged(['users', 'bikers', 'overview'], [userId]);
     return updated;
+  }
+
+  /**
+   * Super Admin manual wallet credit (for testing or verified support adjustments).
+   * Posts a balanced double-entry ledger journal, writes an immutable audit log,
+   * and emits real-time `wallet:updated` to the user's app.
+   */
+  async creditUserWallet(
+    actor: AuthenticatedUser,
+    userId: string,
+    dto: { amountNaira: number; note?: string },
+  ) {
+    if (actor.role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Only Super Admin can credit user wallets.');
+    }
+    if (!this.ledgerService) {
+      throw new BadRequestException('Ledger service is unavailable.');
+    }
+
+    const target = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, email: true, fullName: true, role: true },
+    });
+    if (!target) {
+      throw new NotFoundException('User not found');
+    }
+    if (target.role !== UserRole.STUDENT && target.role !== UserRole.BIKER) {
+      throw new BadRequestException('Only Student and Biker accounts have wallets.');
+    }
+
+    const amountKobo = BigInt(Math.round(dto.amountNaira * 100));
+    if (amountKobo < 1_000n || amountKobo > 10_000_000n) {
+      throw new BadRequestException('Credit amount must be between ₦10 and ₦100,000.');
+    }
+
+    const reference = `ADMIN-CREDIT-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const description =
+      dto.note?.trim() ||
+      `Manual wallet credit (₦${dto.amountNaira.toFixed(0)}) by ${actor.email}`;
+
+    const [walletAccount, clearingAccount] = await Promise.all([
+      this.ledgerService.ensureUserWallet(target.id, target.role),
+      this.ledgerService.ensureSystemAccount(LedgerAccountType.ASPFIY_CLEARING),
+    ]);
+
+    const posted = await this.ledgerService.postJournal({
+      journalType: JournalType.ADJUSTMENT,
+      reference,
+      description,
+      entries: [
+        { accountId: clearingAccount.id, debitKobo: amountKobo },
+        { accountId: walletAccount.id, creditKobo: amountKobo },
+      ],
+    });
+
+    const refreshedWallet = await this.prisma.ledgerAccount.findUnique({
+      where: { id: walletAccount.id },
+      select: { cachedBalanceKobo: true },
+    });
+    const newBalanceKobo = Number(
+      refreshedWallet?.cachedBalanceKobo ?? walletAccount.cachedBalanceKobo + amountKobo,
+    );
+
+    await this.auditLog.record({
+      actorUserId: actor.id,
+      targetUserId: target.id,
+      action: 'ADMIN_WALLET_CREDIT',
+      reason: `${description} [ref=${reference}, creditedKobo=${Number(amountKobo)}, newBalanceKobo=${newBalanceKobo}]`,
+    });
+
+    this.dispatchGateway?.emitToUser(target.id, 'wallet:updated', {
+      deltaKobo: Number(amountKobo),
+      balanceKobo: newBalanceKobo,
+      reason: 'ADMIN_CREDIT',
+      reference,
+    });
+    this.dispatchGateway?.notifyChanged(['users', 'finance', 'overview'], [target.id]);
+
+    return {
+      userId: target.id,
+      email: target.email,
+      role: target.role,
+      creditedKobo: Number(amountKobo),
+      newBalanceKobo,
+      reference,
+    };
   }
 
   /**

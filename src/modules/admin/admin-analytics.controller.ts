@@ -1,6 +1,17 @@
 import { Body, Controller, Get, Param, Patch, Post, Query, Req } from '@nestjs/common';
 import { PaymentMethod, TripStatus, UserRole, UserStatus } from '@prisma/client';
-import { IsEmail, IsEnum, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  IsEmail,
+  IsEnum,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  MinLength,
+} from 'class-validator';
 import { Request } from 'express';
 import { AuthenticatedUser, CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -42,6 +53,18 @@ class UpdateUserStatusDto {
   @IsString()
   @MaxLength(255)
   reason?: string;
+}
+
+class CreditUserWalletDto {
+  @IsNumber()
+  @Min(10)
+  @Max(100000)
+  amountNaira: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  note?: string;
 }
 
 @Controller('admin')
@@ -113,6 +136,16 @@ export class AdminAnalyticsController {
     @Body() dto: UpdateUserStatusDto,
   ) {
     return this.analytics.updateUserStatus(actor, userId, dto.status, dto.reason);
+  }
+
+  @Roles(UserRole.SUPER_ADMIN)
+  @Post('users/:userId/wallet-credit')
+  creditUserWallet(
+    @CurrentUser() actor: AuthenticatedUser,
+    @Param('userId') userId: string,
+    @Body() dto: CreditUserWalletDto,
+  ) {
+    return this.analytics.creditUserWallet(actor, userId, dto);
   }
 
   @Roles(UserRole.SECURITY, UserRole.SUPER_ADMIN)
