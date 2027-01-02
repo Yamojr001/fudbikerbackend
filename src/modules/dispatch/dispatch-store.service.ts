@@ -210,13 +210,16 @@ export class DispatchStoreService {
       vehicleType?: VehicleType;
     },
   ): Array<OnlineBikerPresence & { distanceMeters: number }> {
-    // 20 km radius covers FUD campus AND surrounding Dutse off-campus student residences
+    // 20 km preferred radius covers FUD campus AND surrounding Dutse off-campus student residences.
+    // If no maxDistanceMeters was explicitly forced and no biker is within 20 km (e.g. remote testing),
+    // fall back to the nearest available online biker so auto-dispatch matches the candidate list.
     const maxDist = options?.maxDistanceMeters ?? 20_000;
+    const strictMaxDist = options?.maxDistanceMeters !== undefined;
     const limit = options?.limit ?? 5;
     const excluded = options?.excludeBikerIds ?? new Set<string>();
     const requestedVehicle = options?.vehicleType;
 
-    return Array.from(this.onlineBikers.values())
+    const sortedAll = Array.from(this.onlineBikers.values())
       .filter((b) => {
         if (b.activeTripId || excluded.has(b.bikerId)) return false;
         if (requestedVehicle && (b.vehicleType ?? VehicleType.MOTORCYCLE) !== requestedVehicle) {
@@ -228,8 +231,10 @@ export class DispatchStoreService {
         ...b,
         distanceMeters: haversineDistanceMeters(pickupLat, pickupLng, b.lat, b.lng),
       }))
-      .filter((b) => b.distanceMeters <= maxDist)
-      .sort((a, b) => a.distanceMeters - b.distanceMeters)
-      .slice(0, limit);
+      .sort((a, b) => a.distanceMeters - b.distanceMeters);
+
+    const withinRadius = sortedAll.filter((b) => b.distanceMeters <= maxDist);
+    const pool = withinRadius.length > 0 || strictMaxDist ? withinRadius : sortedAll;
+    return pool.slice(0, limit);
   }
 }

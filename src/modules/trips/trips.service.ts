@@ -201,9 +201,8 @@ export class TripsService implements OnModuleDestroy {
       dto.preferredBikerId,
     );
     this.scheduleMatchingTimeout(trip.id);
-    if (offeredBikerIds.length > 0) {
-      this.scheduleOfferCascade(trip.id, offeredBikerIds);
-    }
+    // Always schedule 3s cascading check so newly-online or next-nearest bikers get offered automatically
+    this.scheduleOfferCascade(trip.id, offeredBikerIds);
 
     return {
       ...this.serializeTripForRole(trip, UserRole.STUDENT),
@@ -810,9 +809,9 @@ export class TripsService implements OnModuleDestroy {
       ]);
 
       const nextBikerIds = this.dispatchOfferToNearestBikers(trip, exclude);
-      if (nextBikerIds.length > 0) {
-        this.scheduleOfferCascade(tripId, nextBikerIds);
-      }
+      // Keep polling every 3s while MATCHING so if another biker comes online or finishes a trip,
+      // they receive the offer automatically before the 3-minute matching timeout.
+      this.scheduleOfferCascade(tripId, nextBikerIds);
     } catch {
       // Ignore transient timer failure during shutdown
     }
